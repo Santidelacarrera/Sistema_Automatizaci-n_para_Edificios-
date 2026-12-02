@@ -279,3 +279,48 @@ test("libro contable, convenios, compromisos de asamblea, auditoría y comparado
   await page.getByRole("button", { name: "Comparar", exact: true }).click();
   await expect(page.getByText(/Sin lecturas registradas|Variación/)).toBeVisible();
 });
+
+test("RBAC conserje, persistencia tema oscuro y cancelación TBK_TOKEN en retorno pasarela", async ({ page }) => {
+  await entrar(page, "conserje@e2e.cl");
+  await expect(page.getByRole("grid")).toBeVisible();
+  await expect(page.getByRole("button", { name: /con deuda vencida/i })).toHaveCount(0);
+
+  await page.getByRole("gridcell").first().click();
+  await expect(page.getByRole("button", { name: /Ver Portal como este Propietario/i })).toHaveCount(0);
+
+  await page.getByRole("button", { name: /Modo oscuro/i }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.goto("/mi-depto?TBK_TOKEN=cancelado");
+  await expect(page.getByText(/El pago fue cancelado o expiró en Webpay/i)).toBeVisible();
+});
+
+test("c4 conserje oculta datos financieros/ordenes y admin registra tag EPC-96", async ({ page }) => {
+  await entrar(page, "conserje@e2e.cl");
+  await page.getByRole("gridcell").first().click();
+  await expect(page.getByText(/Código de pago/i)).toHaveCount(0);
+  await expect(page.getByText(/^Al día$/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: /Modo oscuro/i }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Resumen", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Incidencias", exact: true })).toBeVisible();
+  await page.getByLabel("Título de incidencia").fill("Revisión E2E C4");
+  await page.getByLabel("Descripción", { exact: true }).fill("Verificación de permisos de conserjería.");
+  await page.getByRole("button", { name: "Enviar incidencia" }).click();
+  await page.getByRole("button", { name: "Revisión E2E C4", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Guardar seguimiento" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Orden de trabajo" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Salir", exact: true }).click();
+  await entrar(page, "admin@e2e.cl");
+  await page.getByRole("button", { name: "Administración", exact: true }).click();
+  await page.getByRole("button", { name: "Tags RFID", exact: true }).click();
+  await page.getByLabel("Departamento", { exact: true }).selectOption({ index: 1 });
+  await page.getByLabel("UID del tag", { exact: true }).fill("E2801170000000000000C401");
+  await page.getByRole("button", { name: "Registrar tag", exact: true }).click();
+  await expect(page.getByText("Tag registrado.")).toBeVisible();
+});

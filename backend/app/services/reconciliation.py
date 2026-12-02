@@ -1,4 +1,5 @@
 """Conciliación bancaria automática: match por RUT o código de cobro (regex)."""
+import hashlib
 import io
 import re
 from datetime import date, datetime
@@ -50,12 +51,18 @@ def leer_cartola(contenido: bytes | str) -> list[dict]:
         if pd.isna(r["fecha"]):
             raise ValueError(f"Fecha inválida en fila {i + 2}")
         try:
-            fecha_val = pd.to_datetime(r["fecha"], dayfirst=True).date()
+            ts = pd.to_datetime(r["fecha"], dayfirst=True)
+            if pd.isna(ts):
+                raise ValueError(f"Fecha inválida en fila {i + 2}")
+            fecha_val = ts.date()
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Fecha inválida en fila {i + 2}") from exc
+        raw_id = str(r.get("id") if "id" in df.columns and pd.notna(r.get("id")) else f"{r['fecha']}|{r['descripcion']}|{monto}|{i}")
+        if len(raw_id) > 80:
+            raw_id = "h:" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:62]
         movs.append({"fecha": fecha_val,
                      "descripcion": str(r["descripcion"]), "monto": monto,
-                     "id": str(r.get("id") if "id" in df.columns and pd.notna(r.get("id")) else f"{r['fecha']}|{r['descripcion']}|{monto}|{i}")})
+                     "id": raw_id})
     return movs
 
 
@@ -154,14 +161,17 @@ def conciliar(db: Session, edificio_id: str, movimientos: list[dict]) -> dict:
                     fecha=m["fecha"] if isinstance(m["fecha"], date) else datetime.fromisoformat(str(m["fecha"])).date(),
                     referencia=m["descripcion"][:200], ref_banco=m["id"], conciliado=bool(u))
         db.add(pago)
-        if aviso:  # ya se abonó al aprobar el aviso: la cartola sólo deja constancia
-            original = db.scalar(select(Pago).where(Pago.edificio_id == edificio_id,
-                                                    Pago.ref_banco == f"aviso:{aviso.id}"))
+        if aviso:  # ya se abonó al aprobar el aviso: la cartola sólo deja constancia si no fue revertido
+            original = db.scalar(select(Pago).where(
+                Pago.edificio_id == edificio_id,
+                Pago.ref_banco == f"aviso:{aviso.id}",
+                Pago.revertido.is_(False),
+            ))
             if original:
                 pago.duplicado_de_id = original.id
-            db.flush()
-            res["ya_abonados_por_aviso"] += 1
-            continue
+                db.flush()
+                res["ya_abonados_por_aviso"] += 1
+                continue
         if u:
             excedente = _aplicar(db, u.id, m["monto"], pago)
             res["conciliados"].append({"id": m["id"], "unidad": u.numero, "monto": m["monto"], "excedente": excedente})

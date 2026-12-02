@@ -70,15 +70,19 @@ def test_contenedores_endurecidos():
         assert "ALL" in s.get("cap_drop", []), nombre
         assert s.get("pids_limit"), nombre
     assert "NET_BIND_SERVICE" in servicios["proxy"].get("cap_add", [])
+    assert servicios["redis"].get("user") == "redis"
+    assert servicios["worker"].get("healthcheck") and servicios["beat"].get("healthcheck")
 
 
 def test_servicio_lpr_opcional_y_endurecido():
     lpr = _compose()["services"]["lpr"]
     assert lpr["profiles"] == ["lpr"]
     assert "LPR_BACKEND_URL" in lpr["environment"]
+    assert lpr["environment"].get("ENTORNO") == "${ENTORNO:-produccion}"
     assert "no-new-privileges:true" in lpr.get("security_opt", [])
     assert "ALL" in lpr.get("cap_drop", [])
     assert lpr.get("pids_limit")
+    assert lpr.get("healthcheck")
 
 
 def test_caddyfile_cabeceras_y_tamano_maximo_y_dockerfile_healthcheck():

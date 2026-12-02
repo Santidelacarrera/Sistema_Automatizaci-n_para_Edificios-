@@ -1,5 +1,3 @@
-import "@fontsource/big-shoulders-display/latin-700";
-import "@fontsource/big-shoulders-display/latin-900";
 import "@fontsource/instrument-sans/latin-400";
 import "@fontsource/instrument-sans/latin-600";
 import "./globals.css";

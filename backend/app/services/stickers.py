@@ -13,6 +13,7 @@ Reglas:
 """
 import csv
 import io
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
@@ -22,6 +23,7 @@ from .. import validacion
 from ..models import Edificio, Residente, Tag, TipoTag, Unidad, Vehiculo
 from . import access
 from .credenciales import CredencialInvalida, detectar_formato, normalizar
+from .transactions import bloquear_edificio
 
 COLUMNAS_OBLIGATORIAS = ("epc", "depto")
 
@@ -49,9 +51,15 @@ def importar(db: Session, edificio: Edificio, texto: str, dry_run: bool = False)
         rep.errores.append((1, f"Faltan columnas: {', '.join(faltan)}"))
         return rep
 
+    if not dry_run:
+        bloquear_edificio(db, edificio.id)
+
     filas = []
     for f in lector:
-        fila = {(k or "").strip().lower(): (v or "").strip() for k, v in f.items()}
+        if None in f:
+            rep.errores.append((lector.line_num, "la fila tiene columnas adicionales"))
+            continue
+        fila = {(k or "").strip().lower(): (str(v) if v is not None else "").strip() for k, v in f.items()}
         if any(fila.values()):
             filas.append((lector.line_num, fila))
 
@@ -69,7 +77,7 @@ def importar(db: Session, edificio: Edificio, texto: str, dry_run: bool = False)
             continue
         normalizadas[linea] = canon
         canonicos.setdefault(canon, []).append(linea)
-    for canon, lineas in canonicos.items():
+    for _canon, lineas in canonicos.items():
         if len(lineas) > 1:
             for linea in lineas:
                 rep.errores.append((linea, f"código repetido en el lote (líneas {', '.join(map(str, lineas))})"))
@@ -80,7 +88,7 @@ def importar(db: Session, edificio: Edificio, texto: str, dry_run: bool = False)
         if linea not in normalizadas:
             continue
         canon = normalizadas[linea]
-        error = _aplicar(db, edificio, canon, fila, rep, linea)
+        error = _aplicar(db, edificio, canon, fila, rep, linea, dry_run=dry_run)
         if error:
             rep.errores.append((linea, error))
 
@@ -91,7 +99,8 @@ def importar(db: Session, edificio: Edificio, texto: str, dry_run: bool = False)
     return rep
 
 
-def _aplicar(db: Session, ed: Edificio, canon: str, fila: dict, rep: ReporteStickers, linea: int) -> str | None:
+def _aplicar(db: Session, ed: Edificio, canon: str, fila: dict, rep: ReporteStickers, linea: int,
+             dry_run: bool = False) -> str | None:
     """Valida la fila completa y sólo entonces escribe: una fila nunca queda a medias."""
     unidad = db.scalar(select(Unidad).where(Unidad.edificio_id == ed.id, Unidad.numero == fila["depto"]))
     if unidad is None:
@@ -101,9 +110,10 @@ def _aplicar(db: Session, ed: Edificio, canon: str, fila: dict, rep: ReporteStic
         if not validacion.rut_valido(fila["rut_residente"]):
             return f"RUT de residente inválido '{fila['rut_residente']}'"
         rut = validacion.rut_normalizar(fila["rut_residente"])
-        residente = next((r for r in db.scalars(select(Residente).where(Residente.edificio_id == ed.id))
+        residente = next((r for r in db.scalars(select(Residente).where(
+            Residente.edificio_id == ed.id, Residente.unidad_id == unidad.id, Residente.activo.is_(True)))
                           if validacion.rut_normalizar(r.rut) == rut), None)
-        if residente is None or residente.unidad_id != unidad.id:
+        if residente is None:
             return "el residente no existe o no pertenece a ese departamento"
 
     existente = db.scalar(select(Tag).where(Tag.uid == canon))
@@ -119,29 +129,31 @@ def _aplicar(db: Session, ed: Edificio, canon: str, fila: dict, rep: ReporteStic
 
     # --- todo validado: escribir ---
     cambio = False
-    if existente is None:
-        try:
-            tag = access.asignar_tag(db, ed, unidad.id, canon, TipoTag.vehicular,
-                                     residente.id if residente else None,
-                                     formato="wiegand" if canon.startswith("W") else "epc")
-        except access.AccesoError as e:  # p. ej. el departamento ya tiene el máximo de stickers
-            return str(e)
-        rep.creados += 1
-        cambio = True
-    else:
-        tag = existente
-        if residente is not None and tag.residente_id != residente.id:
-            tag.residente_id = residente.id
-            cambio = True
-    if pat:
-        if veh is None:
-            access.registrar_vehiculo(db, ed, unidad.id, pat, "", tag.id)
-            rep.vinculados_patente += 1
-            cambio = True
-        elif veh.tag_id != tag.id:
-            veh.tag_id = tag.id
-            rep.vinculados_patente += 1
-            cambio = True
+    es_sqlite_dry = dry_run and db.bind is not None and db.bind.dialect.name == "sqlite"
+    try:
+        with (nullcontext() if es_sqlite_dry else db.begin_nested()):
+            if existente is None:
+                tag = access.asignar_tag(db, ed, unidad.id, canon, TipoTag.vehicular,
+                                         residente.id if residente else None,
+                                         formato="wiegand" if canon.startswith("W") else "epc")
+                rep.creados += 1
+                cambio = True
+            else:
+                tag = existente
+                if residente is not None and tag.residente_id != residente.id:
+                    tag.residente_id = residente.id
+                    cambio = True
+            if pat:
+                if veh is None:
+                    access.registrar_vehiculo(db, ed, unidad.id, pat, "", tag.id)
+                    rep.vinculados_patente += 1
+                    cambio = True
+                elif veh.tag_id != tag.id:
+                    veh.tag_id = tag.id
+                    rep.vinculados_patente += 1
+                    cambio = True
+    except access.AccesoError as e:
+        return str(e)
     if existente is not None and not cambio:
         rep.sin_cambios += 1
     return None
@@ -154,6 +166,8 @@ def _validar_patente(db: Session, ed: Edificio, unidad: Unidad, pat: str, tag: T
     if veh is not None:
         if veh.unidad_id != unidad.id:
             return "la patente pertenece a otro departamento", None
+        if not veh.activo:
+            return "la patente está dada de baja", None
         if veh.tag_id is not None and (tag is None or veh.tag_id != tag.id):
             return "la patente ya tiene otro sticker asociado", None
         return None, veh

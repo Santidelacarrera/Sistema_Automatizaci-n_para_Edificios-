@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import rules, validacion
-from ..models import Edificio, Evento, Regla, Residente, Rol, Tag, TipoTag, Unidad, Vehiculo
+from ..models import Edificio, EstadoTag, Evento, Regla, Residente, Rol, Tag, TipoTag, Unidad, Vehiculo
 from ..security import hash_password
 from . import access
 
@@ -85,6 +85,8 @@ def validar_residente(db: Session, ed: Edificio, datos: dict, actual: Residente 
     if cambia("unidad_id"):
         _unidad_del_edificio(db, ed.id, datos["unidad_id"])
     if actual and actual.rol == Rol.admin and actual.activo and (rol != Rol.admin or not datos.get("activo", True)):
+        from .transactions import bloquear_edificio
+        bloquear_edificio(db, ed.id)
         otros = db.scalar(select(func.count(Residente.id)).where(
             Residente.edificio_id == ed.id, Residente.rol == Rol.admin, Residente.activo.is_(True),
             Residente.id != actual.id))
@@ -127,7 +129,8 @@ def editar_tag(db: Session, ed: Edificio, tag: Tag, cambios: dict) -> Tag:
     if "residente_id" in cambios:
         tag.residente_id = cambios["residente_id"]
     if "activo" in cambios:
-        tag.activo = bool(cambios["activo"])
+        nuevo_estado = EstadoTag.activo.value if bool(cambios["activo"]) else EstadoTag.bloqueado.value
+        cambiar_estado_tag(db, ed, tag, nuevo_estado, "Edición desde panel")
     db.flush()
     return tag
 

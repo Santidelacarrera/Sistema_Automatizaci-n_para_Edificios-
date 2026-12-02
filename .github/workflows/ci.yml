@@ -41,10 +41,12 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Análisis estático (errores reales e imports sin uso)
         run: |
-          pip install ruff
+          pip install ruff==0.11.13
           ruff check --select E9,F63,F7,F82,F401,F811,F841 . ../scripts ../firmware --exclude migrations
-      - name: Escáner de secretos
-        run: python ../scripts/escaner_secretos.py
+      - name: Escáner de secretos y chequeo pre-despliegue
+        run: |
+          python ../scripts/escaner_secretos.py
+          python ../scripts/pre_deploy_check.py
       - name: Pruebas (SQLite)
         run: pytest -q
       - name: Migraciones contra PostgreSQL real (va primero, la suite siguiente vacía la base)

@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
@@ -9,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..commercial_models import ClienteSaaS, CobroSaaS, MensajeSoporte, PlanComercial, Suscripcion, TicketSoporte
-from ..config import hoy_local, utcnow
+from ..config import hoy_local, settings, utcnow
 from ..db import get_db
 from ..models import Edificio, Rol
 from ..operation_schemas import ActivoIn, Entrada
@@ -82,7 +83,7 @@ def crear_cliente(body: ClienteIn, user: Global, db: Session = Depends(get_db)):
     c = ClienteSaaS(**{**body.model_dump(), "rut": rut_normalizar(body.rut)})
     db.add(c)
     db.flush()
-    auditar(db, user, user.edificio_id, "saas.cliente_creado", c.id)
+    auditar(db, user, "__saas__", "saas.cliente_creado", c.id)
     db.commit()
     return ficha(c, "id nombre rut contacto creado")
 
@@ -97,7 +98,7 @@ def crear_plan(body: PlanIn, user: Global, db: Session = Depends(get_db)):
     p = PlanComercial(**body.model_dump())
     db.add(p)
     db.flush()
-    auditar(db, user, user.edificio_id, "saas.plan_creado", p.id)
+    auditar(db, user, "__saas__", "saas.plan_creado", p.id)
     db.commit()
     return ficha(p, PLAN)
 
@@ -109,7 +110,7 @@ def disponibilidad_plan(plan_id: int, body: ActivoIn, user: Global, db: Session 
         raise HTTPException(404, "Plan no existe")
     # Los precios y límites son inmutables: nuevas condiciones requieren otro plan y cambio auditado de contrato.
     p.activo = body.activo
-    auditar(db, user, user.edificio_id, "saas.plan_disponibilidad", p.id, activo=p.activo)
+    auditar(db, user, "__saas__", "saas.plan_disponibilidad", p.id, activo=p.activo)
     db.commit()
     return ficha(p, PLAN)
 
@@ -123,7 +124,37 @@ def resumen_sub(db, eid):
 
 @router.get("/saas/suscripciones")
 def suscripciones(user: Global, db: Session = Depends(get_db)):
-    return [resumen_sub(db, eid) for eid in db.scalars(select(Edificio.id).order_by(Edificio.id).limit(1000))]
+    from ..models import Residente, Unidad
+    from ..operations_models import Dispositivo
+    eids = db.scalars(select(Edificio.id).order_by(Edificio.id).limit(1000)).all()
+    if not eids:
+        return []
+    u_cnt = dict(db.execute(select(Unidad.edificio_id, func.count(Unidad.id)).where(
+        Unidad.edificio_id.in_(eids)).group_by(Unidad.edificio_id)).all())
+    r_cnt = dict(db.execute(select(Residente.edificio_id, func.count(Residente.id)).where(
+        Residente.edificio_id.in_(eids)).group_by(Residente.edificio_id)).all())
+    d_cnt = dict(db.execute(select(Dispositivo.edificio_id, func.count(Dispositivo.id)).where(
+        Dispositivo.edificio_id.in_(eids)).group_by(Dispositivo.edificio_id)).all())
+    subs = {s.edificio_id: s for s in db.scalars(select(Suscripcion).where(Suscripcion.edificio_id.in_(eids))).all()}
+    plan_ids = {s.plan_id for s in subs.values()}
+    planes = {p.id: p for p in db.scalars(select(PlanComercial).where(PlanComercial.id.in_(plan_ids))).all()} if plan_ids else {}
+    hoy = hoy_local()
+    salida = []
+    for eid in eids:
+        s = subs.get(eid)
+        p = planes.get(s.plan_id) if s else None
+        salida.append({
+            "edificio_id": eid,
+            "uso": {
+                "unidades": int(u_cnt.get(eid, 0) or 0),
+                "residentes": int(r_cnt.get(eid, 0) or 0),
+                "dispositivos": int(d_cnt.get(eid, 0) or 0),
+            },
+            "contrato": ficha(s, SUB) if s else None,
+            "plan": ficha(p, PLAN) if p else None,
+            "vigente": bool(s and s.estado in ("prueba", "activa") and s.vigente_hasta >= hoy),
+        })
+    return salida
 
 
 @router.get("/edificios/{edificio_id}/suscripcion")
@@ -171,9 +202,15 @@ def emitir_cobro(edificio_id: str, body: CobroIn, user: Global, db: Session = De
     s = db.get(Suscripcion, edificio_id)
     if not s or s.estado != "activa" or s.vigente_hasta < hoy_local():
         raise HTTPException(409, "Se requiere una suscripción activa y vigente")
-    if not s.creado.strftime("%Y-%m") <= body.periodo <= s.vigente_hasta.strftime("%Y-%m"):
+    tz_local = ZoneInfo(settings.zona_horaria)
+    creado_local = (s.creado.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz_local) if s.creado.tzinfo is None else s.creado.astimezone(tz_local))
+    if not creado_local.strftime("%Y-%m") <= body.periodo <= s.vigente_hasta.strftime("%Y-%m"):
         raise HTTPException(422, "Período fuera de la vigencia contratada")
-    anterior = db.scalar(select(CobroSaaS).where(CobroSaaS.edificio_id == edificio_id, CobroSaaS.periodo == body.periodo))
+    anterior = db.scalar(select(CobroSaaS).where(
+        CobroSaaS.edificio_id == edificio_id,
+        CobroSaaS.periodo == body.periodo,
+        CobroSaaS.estado != "anulado",
+    ))
     if anterior:
         if anterior.vencimiento != body.vencimiento:
             raise HTTPException(409, "El período ya tiene un cobro con otro vencimiento")
@@ -233,7 +270,7 @@ def soporte(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
 def listar_organizaciones(user: Global, db: Session = Depends(get_db)):
     """Lista organizaciones SaaS y cantidad de miembros (24.03)."""
     from ..operations_models import MiembroOrganizacion, Organizacion
-    orgs = db.scalars(select(Organizacion).order_by(Organizacion.id.desc())).all()
+    orgs = db.scalars(select(Organizacion).order_by(Organizacion.id.desc()).limit(200)).all()
     conteo = dict(db.execute(
         select(MiembroOrganizacion.organizacion_id, func.count(MiembroOrganizacion.id))
         .group_by(MiembroOrganizacion.organizacion_id)
@@ -280,6 +317,7 @@ def agregar_miembro_organizacion(org_id: int, body: dict, user: Global, db: Sess
 @router.post("/saas/onboarding", status_code=201)
 def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db)):
     """Onboarding atómico de nuevo edificio, unidades iniciales y administrador (24.05)."""
+    import hashlib
     import re
     import secrets
     from ..models import Residente, Rol, Unidad
@@ -300,7 +338,7 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
     unidades_in = body.get("unidades") or ["101", "102"]
     if not isinstance(unidades_in, list):
         raise HTTPException(422, "unidades debe ser una lista")
-    unidades_limpias = [str(u).strip()[:20] for u in unidades_in if str(u).strip()]
+    unidades_limpias = [u.strip()[:20] for u in unidades_in if isinstance(u, str) and u.strip()]
     if (not re.fullmatch(r"[a-z0-9_-]{2,40}", ed_id) or len(nombre_ed) < 2
             or not email_valido(admin_email)
             or not (1 <= len(unidades_limpias) <= 2000)
@@ -315,14 +353,23 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
             raise HTTPException(422, "RUT del administrador inválido")
         admin_rut = rut_normalizar(admin_rut_raw)
     else:
-        admin_rut = "11.111.111-1"
+        admin_rut = "11111111-1"
     ed = Edificio(id=ed_id[:40], nombre=nombre_ed[:120], device_api_key=hash_clave_dispositivo(secrets.token_urlsafe(24)))
     db.add(ed)
     db.flush()
-    coef = round(1.0 / len(unidades_limpias), 6)
+    n_u = len(unidades_limpias)
+    coef_base = (Decimal("1") / Decimal(n_u)).quantize(Decimal("0.000001"))
+    resto_coef = Decimal("1") - coef_base * n_u
     primera_u = None
-    for num in unidades_limpias:
-        u = Unidad(edificio_id=ed.id, numero=num, coeficiente=coef, codigo_cobro=f"ONB-{ed.id[:8]}-{num}"[:30])
+    ed_hash = hashlib.sha256(ed.id.encode("utf-8")).hexdigest()[:6].upper()
+    usados_codigos: set[str] = set()
+    for idx, num in enumerate(unidades_limpias, start=1):
+        cod = f"CC-{ed_hash}-{num}"[:30]
+        if cod in usados_codigos or db.scalar(select(Unidad.id).where(Unidad.codigo_cobro == cod)):
+            cod = f"CC-{ed_hash}-{idx}-{num}"[:30]
+        usados_codigos.add(cod)
+        coef_u = float(coef_base + (resto_coef if idx == n_u else Decimal("0")))
+        u = Unidad(edificio_id=ed.id, numero=num, coeficiente=coef_u, codigo_cobro=cod)
         db.add(u)
         db.flush()
         if primera_u is None:
@@ -373,7 +420,7 @@ def detalle_ticket(edificio_id: str, ticket_id: int, user: Admin, db: Session = 
     edificio(db, user, edificio_id)
     t = recurso(db, TicketSoporte, edificio_id, ticket_id)
     return {**ficha(t, TICKET), "mensajes": [ficha(m, "id autor_id texto creado") for m in db.scalars(select(
-        MensajeSoporte).where(MensajeSoporte.ticket_id == ticket_id).order_by(MensajeSoporte.id))]}
+        MensajeSoporte).where(MensajeSoporte.ticket_id == ticket_id).order_by(MensajeSoporte.id).limit(200))]}
 
 
 @router.post("/edificios/{edificio_id}/soporte/{ticket_id}/mensajes", status_code=201)

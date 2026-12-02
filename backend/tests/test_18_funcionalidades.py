@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import httpx
 from sqlalchemy import select
 
-from app.config import hoy_local, settings
+from app.config import ahora_local, hoy_local, settings
 from app.models import EspacioComun, ReservaEspacio, Unidad
 from app.services.cache import cache_get, cache_invalidate, cache_set
 from conftest import login
@@ -40,8 +40,13 @@ def test_visitas_recurrentes_y_adjuntos_autorizados(client, seed):
     ok(client.delete(f"{BASE}/visitas-recurrentes/{vr['id']}", headers=residente))
 
     # 07.13 Fotografías en portería (requiere autorización explícita y rol staff/admin)
+    visita = ok(client.post(BASE + "/visitas", headers=residente, json={
+        "nombre_visita": "Visita con foto",
+        "desde": (ahora_local() + timedelta(hours=1)).isoformat(),
+        "hasta": (ahora_local() + timedelta(hours=3)).isoformat(),
+    }), 201)
     png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfakeimg").decode()
-    r_sin_auth = client.post(BASE + "/adjuntos/porteria_visita/1", headers=admin, json={
+    r_sin_auth = client.post(f"{BASE}/adjuntos/porteria_visita/{visita['id']}", headers=admin, json={
         "nombre_archivo": "ingreso.png",
         "mime_type": "image/png",
         "contenido_base64": png_b64,
@@ -49,7 +54,7 @@ def test_visitas_recurrentes_y_adjuntos_autorizados(client, seed):
     })
     assert r_sin_auth.status_code == 422
 
-    foto = ok(client.post(BASE + "/adjuntos/porteria_visita/1", headers=admin, json={
+    foto = ok(client.post(f"{BASE}/adjuntos/porteria_visita/{visita['id']}", headers=admin, json={
         "nombre_archivo": "ingreso.png",
         "mime_type": "image/png",
         "contenido_base64": png_b64,

@@ -14,36 +14,49 @@ export default function PruebaAlcance({ api }) {
   const [nota, setNota] = useState("");
   const [errores, setErrores] = useState({});
   const [msg, setMsg] = useState(null);
+  const [loadErr, setLoadErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const uidAuto = useRef(true);
 
-  const refrescar = async () => {
+  const refrescar = async (esActivo) => {
     try {
       const todas = await api.accesos();
+      if (!esActivo()) return;
       setLecturas(todas.filter((a) => a.punto === "vehicular").slice(0, 6));
       const ultimoSticker = todas.find((a) => a.fuente === "sticker");
-      if (ultimoSticker && uidAuto.current) setUid(ultimoSticker.token);
-    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
+      if (ultimoSticker && uidAuto.current && ultimoSticker.token) setUid(ultimoSticker.token);
+      setLoadErr("");
+    } catch (e) { if (esActivo()) setLoadErr(mensajeError(e)); }
   };
   useEffect(() => {
-    refrescar();
-    api.pruebasAlcance().then(setPruebas).catch(() => {});
-    const t = setInterval(refrescar, 1000);
-    return () => clearInterval(t);
+    let activo = true;
+    let timer = null;
+    api.pruebasAlcance().then((p) => { if (activo) { setPruebas(p); setLoadErr(""); } })
+      .catch((e) => { if (activo) setLoadErr(mensajeError(e)); });
+    const loop = async () => {
+      await refrescar(() => activo);
+      if (activo) timer = setTimeout(loop, 1000);
+    };
+    loop();
+    return () => { activo = false; if (timer) clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const anotar = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const err = {};
     const d = Number(distancia);
-    if (distancia === "" || Number.isNaN(d) || d < 0 || d > 50) err.distancia = "Indica la distancia en metros, entre 0 y 50.";
+    if (distancia.trim() === "" || !Number.isFinite(d) || d < 0 || d > 50) err.distancia = "Indica la distancia en metros, entre 0 y 50.";
     setErrores(err);
     if (Object.keys(err).length) { setMsg({ ok: false, t: "Falta la distancia." }); return; }
+    setBusy(true); setMsg(null);
     try {
       await api.anotarPruebaAlcance({ distancia_m: d, resultado, tag_uid: uid.trim(), nota: nota.trim() });
       setMsg({ ok: true, t: `Anotado: ${d.toLocaleString("es-CL")} m, ${RESULTADOS.find((r) => r[0] === resultado)[1].toLowerCase()}.` });
       setDistancia(""); setNota("");
       setPruebas(await api.pruebasAlcance());
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
 
   const ultima = lecturas[0];
@@ -74,9 +87,9 @@ export default function PruebaAlcance({ api }) {
           <div className="campo">
             <label htmlFor="al-dist">Distancia (metros)</label>
             <input id="al-dist" type="number" step="0.5" min="0" max="50" inputMode="decimal" value={distancia}
-              onChange={(e) => setDistancia(e.target.value)} aria-invalid={!!errores.distancia} aria-describedby="al-dist-ayuda" />
+              onChange={(e) => setDistancia(e.target.value)} aria-invalid={!!errores.distancia} aria-describedby={errores.distancia ? "al-dist-err" : "al-dist-ayuda"} />
             <span className="ayuda" id="al-dist-ayuda">Mida desde el lector hasta el parabrisas.</span>
-            {errores.distancia && <span className="error-campo">{errores.distancia}</span>}
+            {errores.distancia && <span id="al-dist-err" className="error-campo">{errores.distancia}</span>}
           </div>
           <fieldset className="campo">
             <legend>Resultado</legend>
@@ -95,13 +108,14 @@ export default function PruebaAlcance({ api }) {
             <input id="al-nota" value={nota} onChange={(e) => setNota(e.target.value)} maxLength={200} placeholder="Ej.: lluvia, parabrisas metalizado" />
           </div>
         </div>
-        <div className="acciones"><button className="btn">Anotar en la bitácora</button></div>
-        {msg && <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
+        <div className="acciones"><button className="btn" disabled={busy}>Anotar en la bitácora</button></div>
+        {msg && <p role={msg.ok ? "status" : "alert"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
       </form>
 
       <section aria-labelledby="bitacora-titulo">
         <h3 id="bitacora-titulo">Pruebas anotadas</h3>
-        {pruebas.length === 0 && <p className="vacio">Todavía no hay pruebas anotadas.</p>}
+        {loadErr && <p role="alert" className="aviso err">{loadErr}</p>}
+        {!loadErr && pruebas.length === 0 && <p className="vacio">Todavía no hay pruebas anotadas.</p>}
         {pruebas.length > 0 && (
           <table className="tabla">
             <thead><tr><th>Hora</th><th className="der">Distancia</th><th>Resultado</th><th>Sticker</th><th>Nota</th></tr></thead>

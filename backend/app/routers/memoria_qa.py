@@ -31,7 +31,8 @@ def preguntar(edificio_id: str, body: dict, user: User, db: Session = Depends(ge
     if len(pregunta) < 3 or len(pregunta) > 2000:
         raise HTTPException(422, "La pregunta debe tener entre 3 y 2000 caracteres")
     sesion_uuid = str(body.get("sesion_uuid") or "").strip()[:64] or None
-    guardar = bool(body.get("guardar_memoria", True))
+    raw_guardar = body.get("guardar_memoria", True)
+    guardar = raw_guardar is True if isinstance(raw_guardar, bool) else str(raw_guardar).strip().lower() in ("true", "1")
     uid_restringida = None
     solo_publico = user.rol == Rol.conserje
     if user.rol == Rol.residente:
@@ -65,6 +66,8 @@ def listar_memoria(edificio_id: str, user: User, tipo: str | None = None, db: Se
     episodicas = []
     if tipo in (None, "episodica"):
         q_ep = select(MemoriaEpisodica).where(MemoriaEpisodica.edificio_id == edificio_id, MemoriaEpisodica.vigente.is_(True))
+        if user.rol not in (Rol.admin, Rol.superadmin):
+            q_ep = q_ep.where(MemoriaEpisodica.categoria != "consulta_privada")
         if solo_publico:
             q_ep = q_ep.where(MemoriaEpisodica.unidad_id.is_(None))
         elif uid_restringida is not None:
@@ -97,12 +100,14 @@ def guardar_memoria_manual(edificio_id: str, body: dict, user: Admin, db: Sessio
     uid_raw = body.get("unidad_id")
     unidad_id = None
     if uid_raw is not None and uid_raw != "":
-        if isinstance(uid_raw, bool):
+        if isinstance(uid_raw, (bool, float)):
             raise HTTPException(422, "unidad_id inválido")
         try:
             unidad_id = int(uid_raw)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raise HTTPException(422, "unidad_id inválido") from None
+        if unidad_id < 1 or unidad_id > 2_147_483_647:
+            raise HTTPException(422, "unidad_id inválido")
         recurso(db, Unidad, edificio_id, unidad_id)
     clase = str(body.get("tipo") or "episodica").strip().lower()
     if clase == "entidad":

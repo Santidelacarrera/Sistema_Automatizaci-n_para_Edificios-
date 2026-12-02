@@ -56,8 +56,22 @@ class Traductor:
             try:
                 data = r.json()
             except ValueError:
+                self.dedup.liberar(lectura.patente)
                 return Resultado("error_backend", abrir=False, motivo="respuesta inválida del backend")
             if isinstance(data, dict) and data.get("abrir") is True:
                 return Resultado("enviada", abrir=True, motivo=data.get("motivo", ""))
             return Resultado("enviada", abrir=False, motivo="backend respondió 200")
         return Resultado("enviada", abrir=False, motivo=f"backend respondió {r.status_code}")
+
+    def close(self) -> None:
+        if hasattr(self.http, "close"):
+            try:
+                self.http.close()
+            except Exception:  # noqa: BLE001
+                pass
+        cli_redis = getattr(self.dedup, "r", None)
+        if cli_redis is not None and hasattr(cli_redis, "close"):
+            try:
+                cli_redis.close()
+            except Exception:  # noqa: BLE001
+                pass

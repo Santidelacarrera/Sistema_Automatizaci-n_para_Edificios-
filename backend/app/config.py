@@ -43,7 +43,7 @@ class Settings(BaseSettings):
 
     # LLM opcional para clasificar mensajes (Anthropic)
     anthropic_api_key: str = ""
-    llm_model: str = "claude-haiku-5-5"
+    llm_model: str = "claude-haiku-4-5-20251001"
 
     # SMTP / SES
     smtp_host: str = ""
@@ -78,6 +78,7 @@ settings = Settings()
 
 def validar_para_arranque(cfg: Settings = settings) -> None:
     """Se niega a arrancar con una configuración insegura para producción."""
+    import logging
     if cfg.entorno not in ("desarrollo", "produccion"):
         raise RuntimeError("ENTORNO debe ser 'desarrollo' o 'produccion'")
     if cfg.entorno == "produccion":
@@ -92,6 +93,10 @@ def validar_para_arranque(cfg: Settings = settings) -> None:
             Fernet(cfg.mfa_encryption_key.encode())
         except (ValueError, TypeError):
             raise RuntimeError("MFA_ENCRYPTION_KEY debe ser una clave Fernet válida") from None
+        if cfg.celery_eager or "localhost" in cfg.cors_origins:
+            logging.getLogger("edificio.config").warning(
+                "Advertencia de despliegue: revise CELERY_EAGER=false y CORS_ORIGINS fuera de localhost en producción"
+            )
 
 
 def ahora_local() -> datetime:

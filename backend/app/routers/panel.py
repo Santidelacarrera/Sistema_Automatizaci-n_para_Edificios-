@@ -85,11 +85,11 @@ def accesos(edificio_id: str, user: Staff, limit: int = Query(50, ge=1, le=200),
 
 
 @router.get("/visitas")
-def visitas(edificio_id: str, user: Staff, db: Session = Depends(get_db)):
+def visitas(edificio_id: str, user: Staff, limit: int = Query(200, ge=1, le=500), db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     rows = db.execute(select(Visita, Unidad.numero).join(Unidad, Unidad.id == Visita.unidad_id).where(
         Visita.edificio_id == ed.id, Visita.hasta >= ahora_local() - timedelta(hours=6))
-        .order_by(Visita.desde)).all()
+        .order_by(Visita.desde).limit(limit)).all()
     return [{"id": v.id, "unidad": n, "nombre": v.nombre_visita, "patente": v.patente,
              "desde": v.desde.isoformat(), "hasta": v.hasta.isoformat(),
              "estado": v.estado.value, "usa_estacionamiento": v.usa_estacionamiento} for v, n in rows]
@@ -158,7 +158,7 @@ def registrar_pago(edificio_id: str, body: PagoIn, user: Admin, db: Session = De
 
 
 @router.get("/reservas-espacio")
-def listar_reservas(edificio_id: str, user: Staff, db: Session = Depends(get_db)):
+def listar_reservas(edificio_id: str, user: Staff, limit: int = Query(200, ge=1, le=500), db: Session = Depends(get_db)):
     """Reservas de espacios comunes desde hace 7 días en adelante (hora local del edificio)."""
     ed = _ed(db, user, edificio_id)
     rows = db.execute(
@@ -166,7 +166,7 @@ def listar_reservas(edificio_id: str, user: Staff, db: Session = Depends(get_db)
         .join(EspacioComun, EspacioComun.id == ReservaEspacio.espacio_id)
         .join(Unidad, Unidad.id == ReservaEspacio.unidad_id)
         .where(ReservaEspacio.edificio_id == ed.id, ReservaEspacio.hasta >= ahora_local() - timedelta(days=7))
-        .order_by(ReservaEspacio.desde)).all()
+        .order_by(ReservaEspacio.desde).limit(limit)).all()
     return [{"id": r.id, "espacio": esp, "unidad": num, "desde": r.desde.isoformat(), "hasta": r.hasta.isoformat(),
              "estado": r.estado} for r, esp, num in rows]
 

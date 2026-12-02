@@ -7,14 +7,14 @@ from .models import Residente
 from .services.notifications import notificar
 
 
-def _notificar_unidad(db: Session, unidad_id: int, texto: str) -> None:
+def _notificar_unidad(db: Session, unidad_id: int, texto: str, clave: str | None = None) -> None:
     from .models import Unidad
     unidad = db.get(Unidad, unidad_id)
     if unidad:
         residentes = db.scalars(select(Residente).where(Residente.unidad_id == unidad_id,
                                                         Residente.edificio_id == unidad.edificio_id,
                                                         Residente.activo.is_(True))).all()
-        notificar(db, unidad.edificio_id, residentes, "Actividad de su comunidad", texto)
+        notificar(db, unidad.edificio_id, residentes, "Actividad de su comunidad", texto, clave=clave)
 
 
 @events.on("visita.llego")
@@ -24,7 +24,8 @@ def _llego(db, edificio_id, p):
 
 @events.on("visita.no_show")
 def _no_show(db, edificio_id, p):
-    _notificar_unidad(db, p["unidad_id"], "Su reserva de estacionamiento de visita fue liberada por no presentación.")
+    clave = f"visita:{p['visita_id']}:no_show" if p.get("visita_id") is not None else None
+    _notificar_unidad(db, p["unidad_id"], "Su reserva de estacionamiento de visita fue liberada por no presentación.", clave=clave)
 
 
 @events.on("pago.conciliado")

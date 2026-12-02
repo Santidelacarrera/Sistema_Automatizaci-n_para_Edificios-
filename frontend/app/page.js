@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiHasBackend, cerrarSesion, client, confirmarMfa, confirmarRecuperacion, crearEdificio, demoSession, editarEdificio, listarEdificios, login, prepararMfa, session, solicitarRecuperacion } from "../lib/api";
+import { mensajeError } from "../lib/validar";
 import Operaciones from "./components/Operaciones";
 import Comercial from "./components/Comercial";
 import Administracion from "./components/Administracion";
@@ -52,7 +53,7 @@ function Login({ onOk }) {
         } else onOk(s);
       }
     }
-    catch (x) { setErr(x.message === "Failed to fetch" ? "No hay conexión con el servidor." : x.message); }
+    catch (x) { setErr(mensajeError(x)); }
     setBusy(false);
   };
   return (
@@ -118,6 +119,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
   const [sidebarAbierto, setSidebarAbierto] = useState(true);
   const [busqueda, setBusqueda] = useState("");
   const [resultadosBusq, setResultadosBusq] = useState(null);
+  const cargaSeq = useRef(0);
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? window.localStorage.getItem("fachada_tema") : null;
@@ -127,9 +129,16 @@ function Panel({ sess: sesionInicial, onSalir }) {
   useEffect(() => {
     if (typeof document !== "undefined") {
       document.documentElement.setAttribute("data-theme", tema === "oscuro" ? "dark" : "light");
-      window.localStorage.setItem("fachada_tema", tema);
     }
   }, [tema]);
+
+  const alternarTema = () => {
+    setTema((t) => {
+      const siguiente = t === "oscuro" ? "claro" : "oscuro";
+      if (typeof window !== "undefined") window.localStorage.setItem("fachada_tema", siguiente);
+      return siguiente;
+    });
+  };
 
   useEffect(() => {
     const q = busqueda.trim();
@@ -142,19 +151,25 @@ function Panel({ sess: sesionInicial, onSalir }) {
       });
       return;
     }
+    let activo = true;
     const timer = setTimeout(() => {
-      api.operar("GET", `/buscar?q=${encodeURIComponent(q)}`).then(setResultadosBusq).catch(() => {});
+      api.operar("GET", `/buscar?q=${encodeURIComponent(q)}`)
+        .then((res) => { if (activo) setResultadosBusq(res); })
+        .catch(() => { if (activo) setResultadosBusq(null); });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => { activo = false; clearTimeout(timer); };
   }, [busqueda, edificioId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cargar = useCallback(async () => {
+    const seq = ++cargaSeq.current;
     try {
       const [d, a, v, c] = await Promise.all([api.panel(), api.accesos(), api.visitas(),
         PUEDE_ADMIN(sess) ? api.cobranza() : Promise.resolve({ morosos: [], total: 0 })]);
+      if (seq !== cargaSeq.current) return;
       setData(d); setAccesos(a); setVisitas(v); setCob(c); setErr("");
     } catch (e) {
-      if (e.status === 401) onSalir(); else setErr(e.message === "Failed to fetch" ? "Sin conexión con el servidor. Reintentando…" : e.message);
+      if (seq !== cargaSeq.current) return;
+      if (e.status === 401) onSalir(); else setErr(mensajeError(e));
     }
   }, [sess.token, edificioId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -190,7 +205,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
 
   useEffect(() => {
     if (!ES_SUPERADMIN(sesionInicial)) return;
-    listarEdificios(sesionInicial).then(setEdificios).catch((e) => setErrEdificios(e.message));
+    listarEdificios(sesionInicial).then(setEdificios).catch((e) => setErrEdificios(mensajeError(e)));
   }, [sesionInicial.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const abrirEdificio = (id) => { setEdificioId(id); setVista("fachada"); };
@@ -198,7 +213,11 @@ function Panel({ sess: sesionInicial, onSalir }) {
   if (!data) return <main className="cargando">{err || "Abriendo el edificio…"}</main>;
   const u = data.unidades.find((x) => x.id === sel);
   const n = (p) => data.unidades.filter(p).length;
-  const resumen = [["persiana", `${n((x) => x.vencida > 0)} con deuda vencida`], ["encendida", `${n((x) => x.visitas_activas > 0)} con visita`], ["vacia", `${n((x) => !x.residentes.length)} sin residentes`]];
+  const resumen = [
+    ...(PUEDE_ADMIN(sess) ? [["persiana", `${n((x) => x.vencida > 0)} con deuda vencida`]] : []),
+    ["encendida", `${n((x) => x.visitas_activas > 0)} con visita`],
+    ["vacia", `${n((x) => !x.residentes.length)} sin residentes`],
+  ];
 
   return (
     <div className="shell">
@@ -250,7 +269,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
           )}
         </div>
         <div className="cab-acciones">
-          <button type="button" className="btn-tema" title="Cambiar tema claro u oscuro" onClick={() => setTema((t) => (t === "oscuro" ? "claro" : "oscuro"))}>
+          <button type="button" className="btn-tema" title="Cambiar tema claro u oscuro" onClick={alternarTema}>
             {tema === "oscuro" ? "Modo claro" : "Modo oscuro"}
           </button>
           <button className="salir" onClick={onSalir}>Salir</button>
@@ -275,12 +294,12 @@ function Panel({ sess: sesionInicial, onSalir }) {
             </div>
             <Fachada data={data} filtro={filtro} seleccionada={sel} onSelect={setSel} />
           </section>
-          {u && <Drawer key={u.id} u={u} api={api} onClose={() => setSel(null)} onChange={cargar} esAdmin={PUEDE_ADMIN(sess)} unidades={data.unidades} onVerPortal={(id) => { setSel(id); setVista("propietario"); }} />}
+          {u && <Drawer key={u.id} u={u} api={api} onClose={() => setSel(null)} onChange={cargar} esAdmin={PUEDE_ADMIN(sess)} unidades={data.unidades} onVerPortal={PUEDE_ADMIN(sess) ? (id) => { setSel(id); setVista("propietario"); } : undefined} />}
         </>)}
-        {vista === "propietario" && <PortalPropietario data={data} api={api} sess={sess} deptoInicial={sel} />}
+        {vista === "propietario" && PUEDE_ADMIN(sess) && <PortalPropietario data={data} api={api} sess={sess} deptoInicial={sel} onSalir={onSalir} />}
         {vista === "porton" && <Porton accesos={accesos} data={data} />}
-        {vista === "visitas" && <Visitas visitas={visitas} data={data} api={api} />}
-        {vista === "cobranza" && <Cobranza cob={cob} api={api} onChange={cargar} />}
+        {vista === "visitas" && <Visitas key={edificioId} visitas={visitas} data={data} api={api} />}
+        {vista === "cobranza" && PUEDE_ADMIN(sess) && <Cobranza key={edificioId} cob={cob} api={api} onChange={cargar} />}
         {vista === "reservas" && PUEDE_ADMIN(sess) && <Reservas key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "finanzas" && PUEDE_ADMIN(sess) && <Finanzas key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "comunidad" && <Comunidad key={edificioId} api={api} data={data} esAdmin={PUEDE_ADMIN(sess)} onChange={cargar} />}

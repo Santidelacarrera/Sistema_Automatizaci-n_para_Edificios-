@@ -23,13 +23,20 @@ services:
     profiles: ["db-local"]          # sólo si se activa el perfil db-local
     image: postgres:16
     restart: unless-stopped
+    logging: *logs
     environment:
       POSTGRES_USER: edificios
       POSTGRES_PASSWORD: ${DB_PASSWORD:-}
       POSTGRES_DB: edificios
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edificios"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     volumes: [pgdata:/var/lib/postgresql/data]
   redis:
     image: redis:7
+    user: "redis"
     restart: unless-stopped
     <<: *hardening
     logging: *logs
@@ -55,7 +62,7 @@ services:
     expose: ["8000"]   # sólo la ve el proxy: no se publica al exterior
     # --proxy-headers: detrás del proxy, la IP del cliente viene en X-Forwarded-For (la usa el bloqueo de login).
     # "*" es seguro porque este contenedor no tiene puertos publicados: sólo el proxy puede hablarle.
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -87,7 +94,7 @@ services:
       - caddy_config:/config
     depends_on:
       api: {condition: service_healthy}
-      panel: {condition: service_started}
+      panel: {condition: service_healthy}
   worker:
     build: ./backend
     restart: unless-stopped
@@ -102,10 +109,16 @@ services:
       ENTORNO: ${ENTORNO:-produccion}   # producción por defecto: exige JWT propio y PostgreSQL
     depends_on:
       redis: {condition: service_healthy}
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import redis,sys; redis.Redis.from_url('redis://redis:6379/0',socket_timeout=2).ping(); sys.exit(0 if b'celery' in open('/proc/1/cmdline','rb').read() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
   beat:
     build: ./backend
     restart: unless-stopped
-    command: celery -A app.tasks.celery beat -l info
+    command: celery -A app.tasks.celery beat -l info -s /var/lib/beat/celerybeat-schedule
     <<: *hardening
     logging: *logs
     env_file: .env
@@ -116,6 +129,12 @@ services:
       ENTORNO: ${ENTORNO:-produccion}   # producción por defecto: exige JWT propio y PostgreSQL
     depends_on:
       redis: {condition: service_healthy}
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys; sys.exit(0 if b'beat' in open('/proc/1/cmdline','rb').read() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   lpr:
     build: ./backend
@@ -126,12 +145,18 @@ services:
     logging: *logs
     env_file: .env
     environment:
+      ENTORNO: ${ENTORNO:-produccion}
       LPR_BACKEND_URL: http://api:8000
       LPR_REDIS_URL: redis://redis:6379/1
     expose: ["8090"]
     depends_on:
       api: {condition: service_healthy}
       redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
   pgdata:

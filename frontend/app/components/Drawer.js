@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Placa from "./Placa";
 import { clp } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 
 const ETQ_ESTADO = { activo: "Activo", perdido: "Perdido", bloqueado: "Bloqueado" };
 const COMO_FECHA = (iso) => (iso ? new Date(iso).toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" }) : "Nunca");
@@ -17,18 +18,28 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
   const [historial, setHistorial] = useState(null);
   const cupo = u.estacionamientos - u.vehiculos.length;
 
-  const cargarStickers = async () => {
+  const cargarStickers = async (activoRef) => {
     if (!esAdmin) return;
-    try { setStickers((await api.tags()).filter((t) => t.unidad_id === u.id)); }
-    catch (e) { setMsg({ ok: false, t: e.message }); }
+    try {
+      const lista = (await api.tags()).filter((t) => t.unidad_id === u.id);
+      if (!activoRef || activoRef.ok) setStickers(lista);
+    } catch (e) {
+      if (!activoRef || activoRef.ok) setMsg({ ok: false, t: mensajeError(e) });
+    }
   };
-  useEffect(() => { setHistorial(null); cargarStickers(); }, [u.id, esAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const activo = { ok: true };
+    setHistorial(null);
+    cargarStickers(activo);
+    return () => { activo.ok = false; };
+  }, [u.id, esAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fn, ok) => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try { await fn(); setMsg({ ok: true, t: ok }); await onChange(); await cargarStickers(); }
-    catch (e) { setMsg({ ok: false, t: e.message }); }
-    setBusy(false);
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(false); }
   };
   const libres = (stickers || []).filter((t) => !t.patente && t.estado === "activo");
   const tagDeVehiculo = (patente) => (stickers || []).find((t) => t.patente === patente);
@@ -37,9 +48,10 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
     <aside className="drawer" aria-label={`Departamento ${u.numero}`}>
       <button className="cerrar" onClick={onClose} aria-label="Cerrar ficha del departamento">×</button>
       <h2 className="drawer-num">{u.numero}</h2>
-      <p className="drawer-sub">Código de pago <code>{u.codigo_cobro}</code></p>
+      {u.codigo_cobro && <p className="drawer-sub">Código de pago <code>{u.codigo_cobro}</code></p>}
       {onVerPortal && <button type="button" className="btn-portal-depto" onClick={() => onVerPortal(u.id)}>🏢 Ver Portal como este Propietario</button>}
 
+      {u.deuda != null && (
       <section>
         <h3>Cuenta</h3>
         {u.deuda > 0 ? (
@@ -54,6 +66,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
           </>
         ) : <p className="monto bien">Al día</p>}
       </section>
+      )}
 
       <section>
         <h3>Residentes</h3>
@@ -118,9 +131,10 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
             <summary>Historial del departamento</summary>
             <div style={{ marginTop: 8 }}>
               <button type="button" className="mini" disabled={busy} onClick={async () => {
+                if (busy) return;
                 setBusy(true); setMsg(null);
                 try { setHistorial(await api.operar("GET", `/unidades/${u.id}/historial`)); }
-                catch (e) { setMsg({ ok: false, t: e.message }); }
+                catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
                 finally { setBusy(false); }
               }}>
                 {historial ? "Actualizar historial" : "Cargar historial"}
@@ -177,7 +191,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
           </ul>
         </section>
       )}
-      {msg && <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
+      {msg && <p role={msg.ok ? "status" : "alert"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
     </aside>
   );
 }

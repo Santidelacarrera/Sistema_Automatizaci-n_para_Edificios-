@@ -9,9 +9,11 @@ Código de salida: 0 si nada falló, 1 si algún chequeo falló.
 """
 import argparse
 import smtplib
+import ssl
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "backend"))
@@ -40,11 +42,12 @@ def limpiar(texto: str, secretos: list[str]) -> str:
 
 def _secretos(cfg) -> list[str]:
     extra = [cfg.jwt_secret, cfg.mfa_encryption_key, cfg.evolution_apikey, cfg.smtp_password,
-             cfg.anthropic_api_key, cfg.whatsapp_webhook_token]
+             cfg.anthropic_api_key, cfg.whatsapp_webhook_token, getattr(cfg, "redis_url", "")]
     if cfg.database_url:
         try:
             url = make_url(cfg.database_url)
-            extra += [url.password or "", cfg.database_url]
+            pw = url.password or ""
+            extra += [pw, quote(pw, safe="") if pw else "", cfg.database_url]
         except Exception:  # cadena mal formada: se borra completa
             extra.append(cfg.database_url)
     return extra
@@ -86,13 +89,16 @@ def chequear_base(cfg) -> Resultado:
     nombre = "Base de datos"
     if not cfg.database_url:
         return Resultado(nombre, NO_CONFIGURADO, "Se usaría SQLite local (sólo desarrollo). Ejecute el asistente si usa Supabase.")
+    engine = None
     try:
         engine = create_engine(cfg.database_url, connect_args=_args_conexion(cfg.database_url), pool_pre_ping=True)
         with engine.connect() as c:
             c.execute(text("SELECT 1"))
-        engine.dispose()
     except Exception as e:
         return Resultado(nombre, FALLO, _explicar_error_base(limpiar(str(e), _secretos(cfg))))
+    finally:
+        if engine is not None:
+            engine.dispose()
     return Resultado(nombre, OK, "conexión y SELECT 1 correctos")
 
 
@@ -118,6 +124,7 @@ def chequear_migraciones(cfg) -> Resultado:
     nombre = "Migraciones (Alembic)"
     if not cfg.database_url:
         return Resultado(nombre, NO_CONFIGURADO, "Sin base configurada.")
+    engine = None
     try:
         from alembic.config import Config
         from alembic.runtime.migration import MigrationContext
@@ -128,9 +135,11 @@ def chequear_migraciones(cfg) -> Resultado:
         engine = create_engine(cfg.database_url, connect_args=_args_conexion(cfg.database_url))
         with engine.connect() as c:
             actual = MigrationContext.configure(c).get_current_revision()
-        engine.dispose()
     except Exception as e:
         return Resultado(nombre, FALLO, limpiar(str(e), _secretos(cfg))[:300])
+    finally:
+        if engine is not None:
+            engine.dispose()
     if actual == head:
         return Resultado(nombre, OK, f"al día (revisión {head})")
     return Resultado(nombre, FALLO, "Faltan migraciones. Ejecute:  cd backend && alembic upgrade head")
@@ -138,14 +147,22 @@ def chequear_migraciones(cfg) -> Resultado:
 
 def chequear_redis(cfg) -> Resultado:
     nombre = "Redis (cola de tareas)"
+    cli = None
     try:
         import redis
-        redis.Redis.from_url(cfg.redis_url, socket_timeout=3, socket_connect_timeout=3).ping()
+        cli = redis.Redis.from_url(cfg.redis_url, socket_timeout=3, socket_connect_timeout=3)
+        cli.ping()
     except Exception as e:
         nota = "Sólo es necesario con el worker de Celery (producción)." if cfg.entorno == "produccion" else \
             "Opcional en desarrollo: CELERY_EAGER=true no lo necesita."
         return Resultado(nombre, FALLO if cfg.entorno == "produccion" else NO_CONFIGURADO,
                          f"No responde ({e.__class__.__name__}). {nota}")
+    finally:
+        if cli is not None:
+            try:
+                cli.close()
+            except Exception:  # noqa: BLE001
+                pass
     return Resultado(nombre, OK, "responde PING")
 
 
@@ -157,8 +174,10 @@ def chequear_smtp(cfg) -> Resultado:
         with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=TIMEOUT) as s:
             s.ehlo()
             if s.has_extn("starttls"):
-                s.starttls()
+                s.starttls(context=ssl.create_default_context())
                 s.ehlo()
+            elif cfg.smtp_port == 587 or cfg.entorno == "produccion":
+                return Resultado(nombre, FALLO, "El servidor SMTP no ofrece STARTTLS; se aborta para proteger credenciales.")
             if cfg.smtp_user:
                 s.login(cfg.smtp_user, cfg.smtp_password)
             s.noop()
@@ -186,7 +205,9 @@ def chequear_evolution(cfg) -> Resultado:
     if r.status_code != 200:
         return Resultado(nombre, FALLO, f"Evolution respondió HTTP {r.status_code}.")
     try:
-        estado = (r.json().get("instance") or {}).get("state", "desconocido")
+        datos = r.json()
+        inst = datos.get("instance") if isinstance(datos, dict) else None
+        estado = inst.get("state", "desconocido") if isinstance(inst, dict) else "desconocido"
     except ValueError:
         estado = "desconocido"
     if estado == "open":

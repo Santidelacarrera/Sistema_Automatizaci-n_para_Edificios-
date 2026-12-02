@@ -11,6 +11,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, time
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,7 +34,8 @@ def _t(s: str) -> time:
 
 def _horario(p, ctx):
     ini, fin = ctx["inicio"], ctx.get("fin", ctx["inicio"])
-    if "dias" in p and ini.weekday() not in p["dias"]:
+    dias = p.get("dias")
+    if dias is not None and ini.weekday() not in dias:
         return "Día no permitido para esta acción"
     if not (_t(p["desde"]) <= ini.time() and fin.time() <= _t(p["hasta"]) and ini.date() == fin.date()):
         return f"Horario permitido: {p['desde']}–{p['hasta']}"
@@ -65,12 +67,13 @@ def evaluar(db: Session, edificio_id: str, accion: str, ctx: dict) -> Decision:
     reglas = db.scalars(select(Regla).where(
         Regla.edificio_id == edificio_id, Regla.accion == accion, Regla.activa.is_(True))).all()
     d = Decision()
+    multa_dec = Decimal("0")
     for r in reglas:
         if r.tipo == "multa_cancelacion":
             if ctx.get("cancelando") and "inicio" in ctx:
                 horas = (ctx["inicio"] - ctx.get("ahora", ahora_local())).total_seconds() / 3600
                 if horas < r.params.get("horas", 0):
-                    d.multa += float(r.params.get("monto", 0))
+                    multa_dec += Decimal(str(r.params.get("monto", 0)))
             continue
         fn = _EVALUADORES.get(r.tipo)
         if fn is None:  # regla desconocida: fallar cerrado
@@ -81,18 +84,19 @@ def evaluar(db: Session, edificio_id: str, accion: str, ctx: dict) -> Decision:
         if msg:
             d.permitido = False
             d.motivos.append(msg)
+    d.multa = float(multa_dec)
     return d
 
 
 def multa_cancelacion(db: Session, edificio_id: str, accion: str, inicio: datetime, ahora: datetime) -> float:
     """Suma las multas de las reglas ``multa_cancelacion`` que aplican si se cancela con menos de ``horas`` de aviso."""
     aviso_h = (inicio - ahora).total_seconds() / 3600
-    total = 0.0
+    total = Decimal("0")
     for r in db.scalars(select(Regla).where(Regla.edificio_id == edificio_id, Regla.accion == accion,
                                             Regla.tipo == "multa_cancelacion", Regla.activa.is_(True))):
         if aviso_h < r.params.get("horas", 0):
-            total += float(r.params.get("monto", 0))
-    return total
+            total += Decimal(str(r.params.get("monto", 0)))
+    return float(total)
 
 
 # ---------- validación al crear o editar (la evaluación de arriba asume datos válidos) ----------
@@ -120,13 +124,14 @@ def validar_params(tipo: str, p: dict) -> list[str]:
             errs.append("Horario: 'desde' y 'hasta' deben ser horas HH:MM (00:00 a 23:59)")
         elif desde >= hasta:
             errs.append("Horario: 'desde' debe ser anterior a 'hasta' (no se admite cruzar la medianoche)")
-        dias = p.get("dias")
-        if dias is not None and (not isinstance(dias, list) or not dias or not all(_entero(d, 0, 6) for d in dias)):
-            errs.append("Días: lista de 0 (lunes) a 6 (domingo), sin dejarla vacía")
+        if "dias" in p:
+            dias = p["dias"]
+            if not isinstance(dias, list) or not dias or not all(_entero(d, 0, 6) for d in dias):
+                errs.append("Días: lista de 0 (lunes) a 6 (domingo), sin dejarla vacía")
     elif tipo == "max_por_mes" and not _entero(p.get("max"), 1, 31):
         errs.append("Máximo por mes: entero entre 1 y 31")
-    elif tipo == "bloquear_morosos" and not (_numero(p.get("deuda_max", 0)) and p.get("deuda_max", 0) >= 0):
-        errs.append("Deuda máxima permitida: número mayor o igual a 0")
+    elif tipo == "bloquear_morosos" and not (_numero(p.get("deuda_max", 0)) and 0 <= p.get("deuda_max", 0) <= 999_999_999_999):
+        errs.append("Deuda máxima permitida: número entre 0 y 999.999.999.999")
     elif tipo == "anticipacion":
         if not p:
             errs.append("Anticipación: indica un mínimo de horas, un máximo de días o ambos")
@@ -140,8 +145,8 @@ def validar_params(tipo: str, p: dict) -> list[str]:
     elif tipo == "multa_cancelacion":
         if not _entero(p.get("horas"), 0, 24 * 90):
             errs.append("Multa por cancelación: horas de aviso como entero entre 0 y 2160")
-        if not (_numero(p.get("monto")) and p["monto"] >= 0):
-            errs.append("Multa por cancelación: monto mayor o igual a 0")
+        if not (_numero(p.get("monto")) and 0 <= p["monto"] <= 999_999_999_999):
+            errs.append("Multa por cancelación: monto entre 0 y 999.999.999.999")
     return errs
 
 

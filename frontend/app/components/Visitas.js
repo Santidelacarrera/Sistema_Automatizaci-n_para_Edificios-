@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Placa from "./Placa";
 
 const hm = (iso) => new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
@@ -8,12 +8,24 @@ export default function Visitas({ visitas, data, api }) {
   const ed = data.edificio;
   const [abierto, setAbierto] = useState(null); // { id, url } del QR que se está mostrando
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   useEffect(() => () => { if (abierto?.url?.startsWith("blob:")) URL.revokeObjectURL(abierto.url); }, [abierto]);
   const verQr = async (v) => {
+    const seq = ++seqRef.current;
     if (abierto?.id === v.id) { setAbierto(null); return; }
     setError("");
-    try { setAbierto({ id: v.id, url: await api.qrVisita(v.id) }); }
-    catch { setError("No se pudo cargar el QR. Intente de nuevo."); }
+    try {
+      const url = await api.qrVisita(v.id);
+      if (!mountedRef.current || seq !== seqRef.current) {
+        if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+        return;
+      }
+      setAbierto({ id: v.id, url });
+    } catch {
+      if (mountedRef.current && seq === seqRef.current) setError("No se pudo cargar el QR. Intente de nuevo.");
+    }
   };
   return (
     <div className="visitas-vista">

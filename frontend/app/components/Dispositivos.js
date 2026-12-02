@@ -1,6 +1,17 @@
 "use client";
 import { useState } from "react";
+import { mensajeError } from "../../lib/validar";
 import { Estado, fh } from "./ui";
+
+function uuidSegura() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 
 export default function Dispositivos({ api, lista, recargar }) {
   const [msg, setMsg] = useState(null);
@@ -8,10 +19,17 @@ export default function Dispositivos({ api, lista, recargar }) {
   const [seleccionado, setSeleccionado] = useState(null);
   const [historial, setHistorial] = useState([]);
   const [busy, setBusy] = useState(false);
-  const ejecutar = async (fn) => {
+  const ver = async (fn) => {
     setBusy(true); setMsg(null);
-    try { const r = await fn(); await recargar(); setMsg({ ok: true, t: "Operación registrada." }); return r; }
-    catch (e) { setMsg({ ok: false, t: e.message }); return null; } finally { setBusy(false); }
+    try { return await fn(); }
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); return null; }
+    finally { setBusy(false); }
+  };
+  const ejecutar = async (fn, aviso = "Operación registrada.") => {
+    setBusy(true); setMsg(null);
+    try { const r = await fn(); await recargar(); setMsg({ ok: true, t: aviso }); return r; }
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); return null; }
+    finally { setBusy(false); }
   };
   return <>
     <p className="nota">Las aperturas de esta sección se simulan en laboratorio. El control físico con ESP32 conserva su protocolo de acceso existente.</p>
@@ -26,11 +44,11 @@ export default function Dispositivos({ api, lista, recargar }) {
       <button className="btn" disabled={busy}>Registrar controlador</button></form>
       {clave && <div className="aviso"><p>Clave del dispositivo #{clave.id}. Guárdela ahora; no se vuelve a mostrar.</p><code className="gestion-recibo">{clave.clave}</code><button className="mini" onClick={() => setClave(null)}>Ocultar clave</button></div>}
     </section>
-    <button className="btn sec" disabled={busy} onClick={() => ejecutar(recargar)}>Actualizar estado</button>
+    <button className="btn sec" disabled={busy} onClick={() => ver(recargar)}>Actualizar estado</button>
     {!lista?.length && <p className="vacio">No hay controladores registrados.</p>}
     <ul className="items">{lista?.map((d) => <li key={d.id}><b>{d.nombre}</b> · {d.punto} · {d.activo ? (d.conectado ? "Conectado" : "Sin comunicación reciente") : "Desactivado"}
       <p>{d.laboratorio ? "Laboratorio" : "Sólo telemetría"} · Firmware {d.firmware || "sin informar"} · Última señal: {fh(d.ultima_comunicacion)}{d.bateria != null && ` · Batería ${d.bateria}%`}</p>
-      <button className="mini" disabled={busy} onClick={() => ejecutar(async () => { setSeleccionado(d); setHistorial(await api.operar("GET", `/dispositivos/${d.id}/comandos`)); })}>Gestionar {d.nombre}</button>
+      <button className="mini" disabled={busy} onClick={() => ver(async () => { const cmds = await api.operar("GET", `/dispositivos/${d.id}/comandos`); setSeleccionado(d); setHistorial(cmds); })}>Gestionar {d.nombre}</button>
     </li>)}</ul>
     {seleccionado && <section className="gestion-card"><h3>{seleccionado.nombre}</h3>
       <button className="btn sec" disabled={busy} onClick={() => ejecutar(async () => { await api.operar("PATCH", `/dispositivos/${seleccionado.id}`, { activo: !seleccionado.activo }); setSeleccionado(null); })}>{seleccionado.activo ? "Desactivar dispositivo" : "Activar dispositivo"}</button>
@@ -38,12 +56,16 @@ export default function Dispositivos({ api, lista, recargar }) {
         <button className="btn peligro" disabled={busy} onClick={() => ejecutar(async () => { setClave(await api.operar("POST", `/dispositivos/${seleccionado.id}/rotar`)); })}>Confirmar rotación</button></details>
       {seleccionado.laboratorio && seleccionado.activo && <form className="gestion-form" onSubmit={async (e) => {
         e.preventDefault(); const f = e.currentTarget; const b = Object.fromEntries(new FormData(f));
-        const r = await ejecutar(() => api.operar("POST", `/dispositivos/${seleccionado.id}/abrir`, { ...b, idempotencia: crypto.randomUUID() }));
-        if (r) { f.reset(); setHistorial(await api.operar("GET", `/dispositivos/${seleccionado.id}/comandos`)); }
+        const r = await ejecutar(async () => {
+          const cmd = await api.operar("POST", `/dispositivos/${seleccionado.id}/abrir`, { ...b, idempotencia: uuidSegura() });
+          setHistorial(await api.operar("GET", `/dispositivos/${seleccionado.id}/comandos`));
+          return cmd;
+        });
+        if (r) f.reset();
       }}><label>Motivo del ensayo<input name="motivo" required minLength={10} maxLength={200} /></label>
         <label>Contraseña para autorizar<input name="password" type="password" required autoComplete="current-password" /></label>
         <button className="btn" disabled={busy}>Autorizar apertura simulada</button></form>}
-      <h4>Historial de comandos</h4><button className="mini" disabled={busy} onClick={() => ejecutar(async () => setHistorial(await api.operar("GET", `/dispositivos/${seleccionado.id}/comandos`)))}>Actualizar confirmaciones</button>
+      <h4>Historial de comandos</h4><button className="mini" disabled={busy} onClick={() => ver(async () => setHistorial(await api.operar("GET", `/dispositivos/${seleccionado.id}/comandos`)))}>Actualizar confirmaciones</button>
       <ul className="items">{historial.map((c) => <li key={c.id}>#{c.id} · {c.estado} · {c.motivo} · {fh(c.creado)}{c.confirmado && ` · Confirmado ${fh(c.confirmado)}`}</li>)}</ul>
     </section>}
   </>;

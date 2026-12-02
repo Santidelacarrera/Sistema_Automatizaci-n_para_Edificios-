@@ -1,7 +1,7 @@
 """Automatizaciones acotadas: alertas y tareas; nunca ejecuta pagos ni abre accesos."""
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..config import hoy_local, utcnow
 from ..models import Cargo, Evento, Residente
@@ -27,9 +27,11 @@ def ejecutar(db, edificio_id, hoy=None):
                 break
             alertas += notificar(db, edificio_id, [r], titulo, texto, clave, externos=False)
 
-    for c in db.scalars(select(ComandoAcceso).where(ComandoAcceso.edificio_id == edificio_id,
-                        ComandoAcceso.estado.in_(["pendiente", "entregado"]), ComandoAcceso.expira < utcnow())):
-        c.estado = "expirado"
+    db.execute(update(ComandoAcceso).where(
+        ComandoAcceso.edificio_id == edificio_id,
+        ComandoAcceso.estado.in_(["pendiente", "entregado"]),
+        ComandoAcceso.expira < utcnow(),
+    ).values(estado="expirado"))
     for d in db.scalars(select(Dispositivo).where(Dispositivo.edificio_id == edificio_id,
                         Dispositivo.activo.is_(True)).limit(500)):
         if not admins or utcnow() - (d.ultima_comunicacion or d.creado) < timedelta(minutes=5):
@@ -74,6 +76,8 @@ def ejecutar(db, edificio_id, hoy=None):
             escalado = False
             if inc.vencimiento and inc.vencimiento < hoy and inc.prioridad == "alta":
                 inc.prioridad = "critica"
+                inc.version += 1
+                inc.actualizado = utcnow()
                 escalado = True
             antes = alertas
             avisar(admins, "Incidencia requiere atención", inc.titulo, f"inc:{inc.id}:escalar:{hoy}")

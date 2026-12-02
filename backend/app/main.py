@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import handlers  # noqa: F401  (registra suscriptores del bus)
 from .config import settings, validar_para_arranque
 from .db import Base, SessionLocal, engine
-from .models import Edificio, Rol
+from .models import Edificio, Residente, Rol
 from .security import autenticar_token
 from .services.logging_json import emitir_log_json
 from .routers import administracion, auth, comunidad, devices, edificio, panel, webhooks
@@ -66,7 +66,7 @@ async def error_no_controlado(request, exc):
             db.add(ErrorLog(
                 ruta=str(request.url.path)[:200],
                 metodo=str(request.method)[:12],
-                mensaje=f"{exc.__class__.__name__}: {str(exc)[:240]}",
+                mensaje=f"{exc.__class__.__name__} en {request.method} {request.url.path}"[:260],
                 detalle="",
             ))
             db.commit()
@@ -181,11 +181,15 @@ async def ws_edificio(websocket: WebSocket, edificio_id: str, token: str | None 
     if not token:
         await websocket.close(code=4401)
         return
+    unidad_id: int | None = None
     with SessionLocal() as db:
         try:
             user = autenticar_token(token, db)
         except HTTPException as exc:
             await websocket.close(code=4403 if exc.status_code == 403 else 4401)
+            return
+        if user.rol != Rol.superadmin and user.edificio_id != edificio_id:
+            await websocket.close(code=4403)
             return
         ed = db.get(Edificio, edificio_id)
         if not ed:
@@ -194,10 +198,10 @@ async def ws_edificio(websocket: WebSocket, edificio_id: str, token: str | None 
         if not ed.activo and user.rol != Rol.superadmin:
             await websocket.close(code=4403)
             return
-    if user.rol != Rol.superadmin and user.edificio_id != edificio_id:
-        await websocket.close(code=4403)
-        return
-    await realtime_manager.conectar(edificio_id, websocket)
+        if user.residente_id:
+            res = db.get(Residente, user.residente_id)
+            unidad_id = res.unidad_id if res else None
+    await realtime_manager.conectar(edificio_id, websocket, rol=user.rol.value, unidad_id=unidad_id)
     try:
         await websocket.send_json({"tipo": "conectado", "edificio_id": edificio_id})
         while True:

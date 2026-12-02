@@ -2,7 +2,9 @@
 from email.message import EmailMessage
 from html import escape
 from html.parser import HTMLParser
+import re
 import smtplib
+import ssl
 from string import Template
 
 from ..config import settings
@@ -81,13 +83,16 @@ def enviar(destino: str, asunto: str, html: str) -> ResultadoEnvio:
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene correo registrado")
     if not configurado():
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, motivo_no_configurado())
+    if "\r" in str(destino) or "\n" in str(destino):
+        return ResultadoEnvio(CANAL, ERROR, "Destinatario inválido")
+    asunto_limpio = re.sub(r"[\r\n]+", " ", str(asunto or "")).strip() or "Notificación"
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, destino, asunto
+    msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, destino.strip(), asunto_limpio
     msg.set_content("Este mensaje requiere un cliente con soporte HTML.")
     msg.add_alternative(html, subtype="html")
     try:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as s:
-            s.starttls()
+            s.starttls(context=ssl.create_default_context())
             if settings.smtp_user:
                 s.login(settings.smtp_user, settings.smtp_password)
             s.send_message(msg)

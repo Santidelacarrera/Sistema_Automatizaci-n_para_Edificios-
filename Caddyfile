@@ -12,9 +12,14 @@
 		reverse_proxy panel:3000
 	}
 
-	# Sólo las rutas del webhook y del lector aceptan cuerpos grandes de terceros; el resto se limita.
-	request_body {
+	# Sólo las rutas de carga de documentos/conciliación/adjuntos y webhooks aceptan cuerpos grandes; el resto se limita.
+	@cargas path /edificios/*/documentos* /edificios/*/adjuntos* /edificios/*/conciliacion* /edificios/*/stickers* /webhooks/* /api/v1/edificios/*/documentos* /api/v1/edificios/*/adjuntos* /api/v1/edificios/*/conciliacion* /api/v1/edificios/*/stickers* /api/v1/webhooks/*
+	request_body @cargas {
 		max_size 22MB
+	}
+	@resto not path /edificios/*/documentos* /edificios/*/adjuntos* /edificios/*/conciliacion* /edificios/*/stickers* /webhooks/* /api/v1/edificios/*/documentos* /api/v1/edificios/*/adjuntos* /api/v1/edificios/*/conciliacion* /api/v1/edificios/*/stickers* /api/v1/webhooks/*
+	request_body @resto {
+		max_size 2MB
 	}
 
 	header {

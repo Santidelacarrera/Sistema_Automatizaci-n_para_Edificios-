@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { clp } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 import { Cargando, Confirmar, Estado, fh, useLista } from "./ui";
 import Icono from "./Icono";
 
@@ -13,20 +14,26 @@ export function Encomiendas({ api, data, onChange }) {
   const [msg, setMsg] = useState(null);
   const [entregando, setEntregando] = useState(null);
   const [quien, setQuien] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const registrar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault(); if (busy) return;
+    setBusy(true); setMsg(null);
     try {
       await api.recibirEncomienda({ ...f, unidad_id: Number(f.unidad_id) });
       setF({ unidad_id: "", transportista: "", descripcion: "" });
       setMsg({ ok: true, t: "Encomienda registrada. El residente recibe el aviso." }); await recargar(); onChange?.();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const entregar = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       await api.entregarEncomienda(entregando, quien.trim());
       setMsg({ ok: true, t: "Entrega registrada con fecha y hora." }); setEntregando(null); setQuien(""); await recargar(); onChange?.();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const pendientes = (lista || []).filter((x) => x.estado === "pendiente").length;
 
@@ -44,7 +51,7 @@ export function Encomiendas({ api, data, onChange }) {
           <datalist id="transportistas">{TRANSPORTISTAS.map((t) => <option key={t} value={t} />)}</datalist></label>
         <label className="ancho">Detalle
           <input value={f.descripcion} onChange={(e) => setF({ ...f, descripcion: e.target.value })} maxLength={200} placeholder="Caja mediana, sobre, bulto grande…" /></label>
-        <button className="btn" disabled={!f.unidad_id}>Registrar encomienda</button>
+        <button className="btn" disabled={!f.unidad_id || busy}>Registrar encomienda</button>
       </form>
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando /> : lista.length === 0 ? (
@@ -58,11 +65,11 @@ export function Encomiendas({ api, data, onChange }) {
               <td><span className="con-icono"><Icono n="paquete" />{e.transportista || "Sin transportista"}</span>{e.descripcion ? <small>{e.descripcion}</small> : null}</td>
               <td>{fh(e.recibida_at)}</td>
               <td>{e.estado === "entregada" ? <>Retiró {e.retirada_por}<small>{fh(e.entregada_at)}</small></> : "Por retirar"}</td>
-              <td className="acc">{e.estado === "pendiente" && entregando !== e.id && <button className="mini" onClick={() => { setEntregando(e.id); setQuien(""); setMsg(null); }}>Entregar</button>}</td>
+              <td className="acc">{e.estado === "pendiente" && entregando !== e.id && <button className="mini" disabled={busy} onClick={() => { setEntregando(e.id); setQuien(""); setMsg(null); }}>Entregar</button>}</td>
             </tr>))}</tbody>
         </table>)}
       {entregando && (
-        <Confirmar pregunta="Quien firma el retiro:" etiqueta="Confirmar entrega" deshabilitado={quien.trim().length < 2}
+        <Confirmar pregunta="Quien firma el retiro:" etiqueta="Confirmar entrega" deshabilitado={quien.trim().length < 2 || busy}
           onConfirmar={entregar} onCancelar={() => setEntregando(null)}>
           <input aria-label="Nombre de quien retira" value={quien} onChange={(e) => setQuien(e.target.value)} maxLength={120} autoFocus />
         </Confirmar>)}
@@ -76,14 +83,29 @@ export function Comunicados({ api }) {
   const [f, setF] = useState(vacio);
   const [msg, setMsg] = useState(null);
   const [retirando, setRetirando] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   const publicar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault(); if (busy) return;
+    setBusy(true); setMsg(null);
     try { await api.publicarComunicado(f); setF(vacio); setMsg({ ok: true, t: "Comunicado publicado en el muro." }); await recargar(); }
-    catch (x) { setMsg({ ok: false, t: x.message }); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
-  const fijar = async (c) => { try { await api.editarComunicado(c.id, { fijado: !c.fijado }); await recargar(); } catch (x) { setMsg({ ok: false, t: x.message }); } };
-  const retirar = async () => { try { await api.retirarComunicado(retirando.id); setRetirando(null); await recargar(); } catch (x) { setMsg({ ok: false, t: x.message }); } };
+  const fijar = async (c) => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try { await api.editarComunicado(c.id, { fijado: !c.fijado }); await recargar(); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
+  };
+  const retirar = async () => {
+    if (busy || !retirando) return;
+    setBusy(true); setMsg(null);
+    try { await api.retirarComunicado(retirando.id); setRetirando(null); await recargar(); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
+  };
 
   return (
     <section aria-labelledby="h-com">
@@ -95,7 +117,7 @@ export function Comunicados({ api }) {
             {Object.entries(CAT).map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <label className="completo">Mensaje<textarea value={f.cuerpo} onChange={(e) => setF({ ...f, cuerpo: e.target.value })} maxLength={4000} rows={3} required /></label>
         <label className="chk"><input type="checkbox" checked={f.fijado} onChange={(e) => setF({ ...f, fijado: e.target.checked })} />Mantener arriba del muro</label>
-        <button className="btn">Publicar comunicado</button>
+        <button className="btn" disabled={busy}>Publicar comunicado</button>
       </form>
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando /> : lista.length === 0 ? (
@@ -110,11 +132,11 @@ export function Comunicados({ api }) {
             </div>
             <p>{c.cuerpo}</p>
             <div className="acc">
-              <button className="mini" onClick={() => fijar(c)}>{c.fijado ? "Quitar de arriba" : "Mantener arriba"}</button>
-              <button className="mini" onClick={() => setRetirando(c)}>Retirar</button>
+              <button className="mini" disabled={busy} onClick={() => fijar(c)}>{c.fijado ? "Quitar de arriba" : "Mantener arriba"}</button>
+              <button className="mini" disabled={busy} onClick={() => setRetirando(c)}>Retirar</button>
             </div>
           </li>))}</ul>)}
-      {retirando && <Confirmar pregunta={`¿Retirar «${retirando.titulo}» del muro?`} etiqueta="Retirar comunicado" peligro onConfirmar={retirar} onCancelar={() => setRetirando(null)} />}
+      {retirando && <Confirmar pregunta={`¿Retirar «${retirando.titulo}» del muro?`} etiqueta="Retirar comunicado" peligro deshabilitado={busy} onConfirmar={retirar} onCancelar={() => setRetirando(null)} />}
     </section>
   );
 }
@@ -124,14 +146,18 @@ export function AvisosPago({ api, onChange }) {
   const [msg, setMsg] = useState(null);
   const [rechazando, setRechazando] = useState(null);
   const [motivo, setMotivo] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const resolver = async (a, aprobar) => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
     try {
       const r = await api.resolverAviso(a.id, aprobar, aprobar ? "" : motivo.trim());
       setMsg({ ok: true, t: !aprobar ? "Aviso rechazado; el residente verá el motivo."
         : r.ya_conciliado ? `La cartola ya había abonado ${clp(a.monto)} al depto ${a.unidad}; no se abonó de nuevo.` : `Se abonaron ${clp(a.monto)} al depto ${a.unidad}.` });
       setRechazando(null); setMotivo(""); await recargar(); onChange?.();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   return (
     <section aria-labelledby="h-av">
@@ -148,13 +174,13 @@ export function AvisosPago({ api, onChange }) {
               <td>{a.banco}<small>Operación {a.nro_operacion}</small></td>
               <td>{{ pendiente: "Por revisar", aprobado: "Aprobado", rechazado: "Rechazado" }[a.estado]}{a.motivo ? <small>{a.motivo}</small> : null}</td>
               <td className="acc">{a.estado === "pendiente" && (<>
-                <button className="mini" onClick={() => resolver(a, true)}>Aprobar y abonar</button>
-                <button className="mini" onClick={() => { setRechazando(a); setMotivo(""); }}>Rechazar</button></>)}</td>
+                <button className="mini" disabled={busy} onClick={() => resolver(a, true)}>Aprobar y abonar</button>
+                <button className="mini" disabled={busy} onClick={() => { setRechazando(a); setMotivo(""); }}>Rechazar</button></>)}</td>
             </tr>))}</tbody>
         </table>)}
       {rechazando && (
         <Confirmar pregunta={`Rechazar el aviso del depto ${rechazando.unidad}. Motivo:`} etiqueta="Rechazar aviso" peligro
-          deshabilitado={!motivo.trim()} onConfirmar={() => resolver(rechazando, false)} onCancelar={() => setRechazando(null)}>
+          deshabilitado={!motivo.trim() || busy} onConfirmar={() => resolver(rechazando, false)} onCancelar={() => setRechazando(null)}>
           <input aria-label="Motivo del rechazo" value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={200} autoFocus />
         </Confirmar>)}
     </section>
@@ -168,32 +194,45 @@ export function Espacios({ api }) {
   const [bloqueos, setBloqueos] = useState([]);
   const [nb, setNb] = useState({ desde: "", hasta: "", motivo: "" });
   const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
   const guardar = async (e) => {
-    e.preventDefault();
+    e.preventDefault(); if (busy || !edit) return;
+    setBusy(true); setMsg(null);
     try {
       await api.editarEspacio(edit.id, { tarifa: Number(edit.tarifa), garantia: Number(edit.garantia || 0), aforo: Number(edit.aforo) });
       setMsg({ ok: true, t: `${edit.nombre}: garantía, tarifa y aforo guardados.` }); setEdit(null); await recargar();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const abrirBloqueos = async (e) => {
-    setBloqueoEsp(e); setMsg(null);
-    try { setBloqueos(await api.operar("GET", `/espacios-comunes/${e.id}/bloqueos`)); } catch (x) { setMsg({ ok: false, t: x.message }); }
+    if (busy) return;
+    setBusy(true); setBloqueoEsp(e); setMsg(null);
+    try { setBloqueos(await api.operar("GET", `/espacios-comunes/${e.id}/bloqueos`)); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const crearBloqueo = async (ev) => {
-    ev.preventDefault(); if (!bloqueoEsp) return;
+    ev.preventDefault(); if (busy || !bloqueoEsp) return;
+    if (!nb.motivo.trim()) { setMsg({ ok: false, t: "Escribe el motivo del bloqueo." }); return; }
+    if (nb.desde && nb.hasta && nb.hasta <= nb.desde) { setMsg({ ok: false, t: "El término del bloqueo debe ser posterior al inicio." }); return; }
+    setBusy(true); setMsg(null);
     try {
-      await api.operar("POST", `/espacios-comunes/${bloqueoEsp.id}/bloqueos`, nb);
+      await api.operar("POST", `/espacios-comunes/${bloqueoEsp.id}/bloqueos`, { ...nb, motivo: nb.motivo.trim() });
       setNb({ desde: "", hasta: "", motivo: "" });
       setMsg({ ok: true, t: "Bloqueo por mantención registrado." });
       setBloqueos(await api.operar("GET", `/espacios-comunes/${bloqueoEsp.id}/bloqueos`));
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const eliminarBloqueo = async (id) => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
     try {
       await api.operar("DELETE", `/espacios-comunes/bloqueos/${id}`);
       setBloqueos((b) => b.filter((x) => x.id !== id));
       setMsg({ ok: true, t: "Bloqueo eliminado." });
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   return (
     <section aria-labelledby="h-esp">
@@ -206,8 +245,8 @@ export function Espacios({ api }) {
             <tr key={e.id}><td>{e.nombre}</td><td className="der">{e.tarifa ? clp(e.tarifa) : "Sin costo"}</td>
               <td className="der">{e.garantia ? clp(e.garantia) : "Sin garantía"}</td>
               <td className="der">{e.aforo ? `${e.aforo} personas` : "Sin límite"}</td>
-              <td className="acc"><button className="mini" onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
-                {api.operar && <button type="button" className="mini" onClick={() => abrirBloqueos(e)}>Bloqueos</button>}</td></tr>))}</tbody>
+              <td className="acc"><button className="mini" disabled={busy} onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
+                {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => abrirBloqueos(e)}>Bloqueos</button>}</td></tr>))}</tbody>
         </table>)}
       {edit && (
         <form className="fila-form" onSubmit={guardar}>
@@ -215,7 +254,7 @@ export function Espacios({ api }) {
           <label>Tarifa de uso (CLP)<input type="number" min="0" step="500" value={edit.tarifa} onChange={(e) => setEdit({ ...edit, tarifa: e.target.value })} required /></label>
           <label>Garantía (CLP)<input type="number" min="0" step="500" value={edit.garantia ?? 0} onChange={(e) => setEdit({ ...edit, garantia: e.target.value })} required /></label>
           <label>Aforo (0 = sin límite)<input type="number" min="0" max="1000" value={edit.aforo} onChange={(e) => setEdit({ ...edit, aforo: e.target.value })} required /></label>
-          <button className="btn">Guardar</button>
+          <button className="btn" disabled={busy}>Guardar</button>
           <button type="button" className="btn sec" onClick={() => setEdit(null)}>Cancelar</button>
         </form>)}
       {bloqueoEsp && (
@@ -225,12 +264,12 @@ export function Espacios({ api }) {
             <label>Inicio bloqueo<input type="datetime-local" value={nb.desde} onChange={(e) => setNb({ ...nb, desde: e.target.value })} required /></label>
             <label>Fin bloqueo<input type="datetime-local" value={nb.hasta} min={nb.desde} onChange={(e) => setNb({ ...nb, hasta: e.target.value })} required /></label>
             <label className="ancho">Motivo bloqueo<input value={nb.motivo} onChange={(e) => setNb({ ...nb, motivo: e.target.value })} maxLength={180} required /></label>
-            <button className="btn">Bloquear horario</button>
+            <button className="btn" disabled={busy}>Bloquear horario</button>
             <button type="button" className="btn sec" onClick={() => setBloqueoEsp(null)}>Cerrar bloqueos</button>
           </form>
           {bloqueos.length === 0 ? <p className="vacio">Sin bloqueos programados.</p> : (
             <ul className="items compacta">
-              {bloqueos.map((b) => <li key={b.id}>{fh(b.desde)} — {fh(b.hasta)} · {b.motivo} <button type="button" className="mini" onClick={() => eliminarBloqueo(b.id)}>Eliminar bloqueo</button></li>)}
+              {bloqueos.map((b) => <li key={b.id}>{fh(b.desde)} — {fh(b.hasta)} · {b.motivo} <button type="button" className="mini" disabled={busy} onClick={() => eliminarBloqueo(b.id)}>Eliminar bloqueo</button></li>)}
             </ul>
           )}
         </div>)}
@@ -256,7 +295,7 @@ export function LibroPorteria({ api, data }) {
       });
       setF(vacio); setMsg({ ok: true, t: "Ingreso registrado en el libro de portería." });
       await recargar();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
@@ -266,7 +305,7 @@ export function LibroPorteria({ api, data }) {
     try {
       await api.operar("POST", `/porteria/ingresos/${id}/salida`, {});
       setMsg({ ok: true, t: "Salida registrada." }); await recargar();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 

@@ -20,6 +20,8 @@ PREFIJO = "lpr:dedup:"
 
 
 class DedupMemoria:
+    _MAX_ENTRADAS = 10_000
+
     def __init__(self, ventana_segundos: int, reloj=time.monotonic):
         self.ventana = ventana_segundos
         self.reloj = reloj
@@ -30,10 +32,17 @@ class DedupMemoria:
         """True si la patente no se vio dentro de la ventana (y queda reclamada); False si es duplicada."""
         with self._lock:
             ahora = self.reloj()
-            # limpieza simple: descarta lo vencido para que el dict no crezca sin límite
-            self._vistas = {p: t for p, t in self._vistas.items() if ahora - t < self.ventana}
-            if patente in self._vistas:
-                return False
+            prev = self._vistas.get(patente)
+            if prev is not None:
+                if ahora - prev < self.ventana:
+                    return False
+                self._vistas.pop(patente, None)
+            if len(self._vistas) >= self._MAX_ENTRADAS:
+                expiradas = [p for p, t in self._vistas.items() if ahora - t >= self.ventana]
+                for p in expiradas:
+                    del self._vistas[p]
+                while len(self._vistas) >= self._MAX_ENTRADAS:
+                    self._vistas.pop(next(iter(self._vistas)))
             self._vistas[patente] = ahora
             return True
 

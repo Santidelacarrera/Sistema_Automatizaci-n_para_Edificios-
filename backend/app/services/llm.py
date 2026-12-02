@@ -6,16 +6,22 @@
 - Opera de forma determinista con los datos autorizados del edificio y, si `ANTHROPIC_API_KEY` está configurada,
   enriquece la redacción sin inventar cifras ni ejecutar acciones autónomas.
 """
+from decimal import Decimal
 import json
+import logging
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import hoy_local, settings
 from ..models import Cargo, Comunicado, Edificio, LecturaMedidor, Pago, Unidad
 from ..operations_models import (Documento,
                                   Incidencia, MovimientoContable, OrdenTrabajo, PresupuestoRubro, Proveedor)
+from . import finance
+from .qa_engine.guardrails import redactar_secretos
+
+log = logging.getLogger("edificio.llm")
 
 
 def analizar_edificio(db: Session, edificio_id: str) -> dict:
@@ -134,18 +140,33 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
     abiertas = [i for i in incidencias if i.estado not in ("resuelta", "cerrada")]
     criticas = [i for i in abiertas if i.prioridad in ("alta", "critica")]
 
-    # 5. Proyección de caja y recomendaciones administrativas
-    ingresos_totales = sum(float(p.monto) for p in pagos) + sum(
-        float(m.monto) for m in movimientos if m.tipo == "ingreso" and m.pago_id is None
+    # 5. Proyección de caja y recomendaciones administrativas (precisión Decimal)
+    ingresos_dec = (
+        sum((Decimal(str(p.monto)) for p in pagos), Decimal("0"))
+        + sum(
+            (Decimal(str(m.monto)) for m in movimientos
+             if m.tipo == "ingreso" and m.pago_id is None and m.estado in ("pagado", "confirmado")),
+            Decimal("0"),
+        )
     )
-    egresos_totales = sum(float(m.monto) for m in movimientos if m.tipo == "egreso")
-    egresos_pagados = sum(
-        float(m.monto) for m in movimientos if m.tipo == "egreso" and m.estado in ("pagado", "confirmado")
+    egresos_dec = sum((Decimal(str(m.monto)) for m in movimientos if m.tipo == "egreso"), Decimal("0"))
+    egresos_pagados_dec = sum(
+        (Decimal(str(m.monto)) for m in movimientos
+         if m.tipo == "egreso" and m.estado in ("pagado", "confirmado")),
+        Decimal("0"),
     )
-    cuentas_por_cobrar = sum(deuda_por_unidad.values())
-    cuentas_por_pagar = sum(float(m.monto) for m in movimientos if m.tipo == "egreso" and m.estado in ("pendiente", "aprobado"))
-    saldo_caja = round(ingresos_totales - egresos_pagados, 2)
-    proyeccion_30d = round(saldo_caja + cuentas_por_cobrar * 0.7 - cuentas_por_pagar, 2)
+    cuentas_por_cobrar_dec = sum((Decimal(str(v)) for v in deuda_por_unidad.values()), Decimal("0"))
+    cuentas_por_pagar_dec = sum(
+        (Decimal(str(m.monto)) for m in movimientos
+         if m.tipo == "egreso" and m.estado in ("pendiente", "aprobado")),
+        Decimal("0"),
+    )
+    ingresos_totales = float(round(ingresos_dec, 2))
+    egresos_totales = float(round(egresos_dec, 2))
+    cuentas_por_cobrar = float(round(cuentas_por_cobrar_dec, 2))
+    cuentas_por_pagar = float(round(cuentas_por_pagar_dec, 2))
+    saldo_caja = float(round(ingresos_dec - egresos_pagados_dec, 2))
+    proyeccion_30d = float(round((ingresos_dec - egresos_pagados_dec) + cuentas_por_cobrar_dec * Decimal("0.7") - cuentas_por_pagar_dec, 2))
 
     recomendaciones = []
     if any(r["riesgo"] == "alto" for r in riesgo_morosidad):
@@ -167,7 +188,7 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
         por_categoria.setdefault(cat, []).append(inc)
     prediccion_mantenimientos = []
     for cat, items in sorted(por_categoria.items(), key=lambda kv: -len(kv[1])):
-        abiertas_cat = sum(1 for i in items if i.estado != "cerrada")
+        abiertas_cat = sum(1 for i in items if i.estado not in ("resuelta", "cerrada"))
         riesgo = "alto" if len(items) >= 3 or abiertas_cat >= 2 else ("medio" if len(items) == 2 else "bajo")
         accion = (
             f"Programar mantención preventiva en '{cat}' ({len(items)} eventos registrados, {abiertas_cat} abiertos)."
@@ -232,28 +253,28 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
 
 def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_restringida: int | None = None) -> dict:
     """Responde preguntas operativas, financieras, normativas o genera borradores basados en los datos autorizados."""
-    q = pregunta.strip().lower()
-    analisis = analizar_edificio(db, edificio_id)
     if unidad_id_restringida is not None:
-        # Residente: sólo ve los datos de su propia unidad
-        mi_mora = [r for r in analisis["riesgo_morosidad"] if r["unidad_id"] == unidad_id_restringida]
-        deuda = mi_mora[0]["deuda"] if mi_mora else 0.0
+        # Residente: sólo ve los datos de su propia unidad sin escanear el edificio completo.
+        deuda = finance.deuda_unidad(db, unidad_id_restringida)
         u = db.get(Unidad, unidad_id_restringida)
-        docs = db.scalars(select(Documento).where(
-            Documento.edificio_id == edificio_id, Documento.publico_comunidad.is_(True))).all()
-        comunicados = db.scalars(select(Comunicado).where(Comunicado.edificio_id == edificio_id).limit(5)).all()
+        n_docs = db.scalar(select(func.count(Documento.id)).where(
+            Documento.edificio_id == edificio_id, Documento.publico_comunidad.is_(True))) or 0
+        n_coms = db.scalar(select(func.count(Comunicado.id)).where(Comunicado.edificio_id == edificio_id)) or 0
         respuesta = (
             f"Estado de su unidad {u.numero if u else unidad_id_restringida}: "
             f"deuda pendiente CLP {deuda:,.0f}, saldo a favor CLP {float(u.saldo_favor if u else 0):,.0f}. "
-            f"Documentos comunitarios publicados: {len(docs)}. "
-            f"Comunicados vigentes: {len(comunicados)}."
+            f"Documentos comunitarios publicados: {n_docs}. "
+            f"Comunicados vigentes: {n_coms}."
         )
         return {
             "respuesta": respuesta,
             "modo": "determinista_residente",
-            "datos_respaldo": {"unidad_id": unidad_id_restringida, "deuda": deuda, "documentos_publicos": len(docs)},
+            "datos_respaldo": {"unidad_id": unidad_id_restringida, "deuda": deuda, "documentos_publicos": n_docs},
             "borrador_circular": None,
         }
+
+    q = pregunta.strip().lower()
+    analisis = analizar_edificio(db, edificio_id)
 
     borrador = None
     if "circular" in q or "comunicado" in q or "borrador" in q:
@@ -280,6 +301,10 @@ def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_r
 
     modo = "determinista"
     if settings.anthropic_api_key:
+        contexto_acotado = {
+            k: (v[:15] if isinstance(v, list) else v)
+            for k, v in analisis.items()
+        }
         try:
             r = httpx.post(
                 "https://api.anthropic.com/v1/messages",
@@ -294,20 +319,21 @@ def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_r
                     ),
                     "messages": [{
                         "role": "user",
-                        "content": f"Datos del edificio: {json.dumps(analisis, ensure_ascii=False)}\nPregunta: {pregunta[:500]}",
+                        "content": f"Datos del edificio: {json.dumps(contexto_acotado, ensure_ascii=False)[:12000]}\nPregunta: {pregunta[:500]}",
                     }],
                 },
             )
             r.raise_for_status()
-            texto_llm = r.json()["content"][0]["text"].strip()
+            texto_llm = redactar_secretos(r.json()["content"][0]["text"].strip())
             if texto_llm:
                 base_txt = texto_llm
                 modo = "llm_autorizado"
-        except Exception:
+        except Exception as exc:
+            log.warning("Fallback determinista en asistente LLM (%s)", exc.__class__.__name__)
             modo = "determinista"
 
     return {
-        "respuesta": base_txt,
+        "respuesta": redactar_secretos(base_txt),
         "modo": modo,
         "datos_respaldo": analisis,
         "borrador_circular": borrador,

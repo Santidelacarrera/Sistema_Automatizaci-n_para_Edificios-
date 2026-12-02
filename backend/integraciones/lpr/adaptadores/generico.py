@@ -13,6 +13,8 @@ from ..lectura import Lectura, LecturaInvalida, normalizar_patente
 def parsear(payload: dict) -> Lectura:
     if not isinstance(payload, dict):
         raise LecturaInvalida("El cuerpo debe ser un objeto JSON")
+    if isinstance(payload.get("confianza"), bool):
+        raise LecturaInvalida("Falta 'confianza' numérica")
     try:
         confianza = float(payload["confianza"])
     except (KeyError, TypeError, ValueError):

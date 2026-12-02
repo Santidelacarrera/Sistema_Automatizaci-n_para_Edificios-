@@ -1,7 +1,7 @@
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -38,7 +38,7 @@ def _unidad_propia(db, user, ed, unidad_id):
     me = db.get(Residente, user.residente_id)
     if user.rol == Rol.residente and unidad_id not in (None, me.unidad_id):
         raise HTTPException(403, "Sólo puede operar sobre su unidad")
-    if unidad_id is None and me:
+    if unidad_id is None and me and me.edificio_id == ed.id:
         unidad_id = me.unidad_id  # por defecto, la unidad propia
     if unidad_id is None:
         raise HTTPException(422, "unidad_id requerido")
@@ -61,6 +61,7 @@ def crear_unidad(edificio_id: str, body: UnidadIn, user: Admin, db: Session = De
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Unidad o código de cobro duplicado")
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": u.id}
 
 
@@ -93,7 +94,8 @@ def generar_gastos(edificio_id: str, body: GenerarGastosIn, user: Admin, db: Ses
 
 
 @router.post("/gastos-comunes/enviar/{periodo}")
-def enviar_gastos(edificio_id: str, periodo: str, user: Admin, db: Session = Depends(get_db)):
+def enviar_gastos(edificio_id: str, user: Admin, periodo: str = Path(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+                  db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     if not email.configurado():
         return {"encolado": False, "estado": NO_CONFIGURADO, "motivo": email.motivo_no_configurado()}
@@ -111,10 +113,10 @@ def enviar_circular(edificio_id: str, body: CircularIn, user: Admin, db: Session
 
 
 @router.post("/conciliacion")
-async def conciliar(edificio_id: str, user: Admin, cartola: UploadFile = File(...), db: Session = Depends(get_db)):
+def conciliar(edificio_id: str, user: Admin, cartola: UploadFile = File(...), db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     try:
-        datos = await cartola.read(MAX_CARTOLA_BYTES + 1)  # lee de más sólo para detectar el exceso
+        datos = cartola.file.read(MAX_CARTOLA_BYTES + 1)  # lee de más sólo para detectar el exceso
         if len(datos) > MAX_CARTOLA_BYTES:
             raise HTTPException(413, f"La cartola supera {MAX_CARTOLA_BYTES // 1_000_000} MB. Divídala por meses.")
         movs = reconciliation.leer_cartola(datos)
@@ -197,6 +199,8 @@ def reservar_espacio(edificio_id: str, body: ReservaEspacioIn, user: User, db: S
         db.flush()
         r.cargo_id = cargo.id
     db.commit()
+    if float(esp.tarifa) > 0:
+        cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id, "tarifa": float(esp.tarifa)}
 
 
@@ -217,11 +221,13 @@ def cancelar_reserva(edificio_id: str, reserva_id: int, user: User, db: Session 
     ahora = ahora_local()
     if r.hasta <= ahora:
         raise HTTPException(409, "La reserva ya terminó")
+    if r.desde <= ahora and user.rol == Rol.residente:
+        raise HTTPException(409, "La reserva ya comenzó o terminó")
     esp = db.get(EspacioComun, r.espacio_id)
     multa = rules.multa_cancelacion(db, ed.id, esp.accion, r.desde, ahora)
     r.estado = "cancelada"
     tarifa_anulada = False
-    if r.cargo_id is not None:
+    if r.cargo_id is not None and r.desde > ahora:
         cargo_tarifa = db.scalar(select(Cargo).where(
             Cargo.id == r.cargo_id, Cargo.edificio_id == ed.id,
             Cargo.saldo == Cargo.monto))  # sólo si no tiene abonos
@@ -233,6 +239,8 @@ def cancelar_reserva(edificio_id: str, reserva_id: int, user: User, db: Session 
                      concepto=f"Multa cancelación {esp.nombre}", categoria="intereses_multas", monto=multa, saldo=multa,
                      vencimiento=(ahora + timedelta(days=30)).date()))
     db.commit()
+    if tarifa_anulada or multa > 0:
+        cache_invalidate(f"dash:{ed.id}")
     return {"estado": "cancelada", "multa": multa, "tarifa_anulada": tarifa_anulada}
 
 

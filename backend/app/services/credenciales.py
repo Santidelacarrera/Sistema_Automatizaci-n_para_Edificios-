@@ -41,9 +41,9 @@ def normalizar_wiegand(texto: str) -> str:
 
 
 def normalizar_rc522(texto: str) -> str:
-    limpio = re.sub(r"\s", "", texto or "").upper()
-    if not _RE_HEX.fullmatch(limpio) or not 8 <= len(limpio) <= 20:
-        raise CredencialInvalida("UID de llavero inválido: 8 a 20 caracteres hexadecimales")
+    limpio = re.sub(r"[\s:-]", "", texto or "").upper()
+    if not _RE_HEX.fullmatch(limpio) or not 8 <= len(limpio) <= 20 or len(limpio) % 2:
+        raise CredencialInvalida("UID de llavero inválido: 8 a 20 caracteres hexadecimales (longitud par)")
     return limpio
 
 
@@ -63,6 +63,7 @@ def detectar_formato(texto: str) -> str:
     t = (texto or "").strip().upper()
     if t.startswith("W26:") or t.startswith("W34:"):
         return "wiegand"
-    if _RE_HEX.fullmatch(re.sub(r"[\s:-]", "", t)) and 12 <= len(re.sub(r"[\s:-]", "", t)) <= 24:
+    limpio = re.sub(r"[\s:-]", "", t)
+    if _RE_HEX.fullmatch(limpio) and 12 <= len(limpio) <= 24 and len(limpio) % 2 == 0:
         return "epc"
     return "rc522"

@@ -16,7 +16,6 @@ import getpass
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -84,7 +83,7 @@ def normalizar_database_url(url: str) -> tuple[str, list[str]]:
     """
     url = (url or "").strip()
     avisos: list[str] = []
-    if "YOUR-PASSWORD" in url or "[" in url or "]" in url:
+    if "[YOUR-PASSWORD]" in url:
         raise ValueError("La cadena aún tiene el marcador [YOUR-PASSWORD]: reemplácelo por su contraseña real")
     if url.startswith("sqlite"):
         return url, ["SQLite: sólo sirve para desarrollo, no para producción"]
@@ -123,7 +122,12 @@ def enmascarar_url(url: str) -> str:
     partes = urlsplit(url)
     if not partes.password:
         return url
-    return url.replace(quote(unquote(partes.password), safe=""), mascara(unquote(partes.password)), 1)
+    user = partes.username or ""
+    host = partes.hostname or ""
+    puerto = f":{partes.port}" if partes.port else ""
+    masked = mascara(unquote(partes.password))
+    netloc = f"{user}:{masked}@{host}{puerto}"
+    return urlunsplit((partes.scheme, netloc, partes.path, partes.query, partes.fragment))
 
 
 def validar_url_http(nombre: str, valor: str) -> str | None:
@@ -203,15 +207,25 @@ def construir_env(valores: dict[str, str]) -> str:
     return "\n".join(lineas) + "\n"
 
 
+def _escribir_privado(ruta: Path, contenido_bytes: bytes) -> None:
+    if os.name == "posix":
+        fd = os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, contenido_bytes)
+        finally:
+            os.close(fd)
+    else:
+        ruta.write_bytes(contenido_bytes)
+        os.chmod(ruta, 0o600)
+
+
 def escribir_env(ruta: Path, contenido: str) -> Path | None:
     """Escribe ``ruta``. Si ya existía, lo copia a .env.bak antes. Devuelve la ruta del respaldo o None."""
     respaldo = None
     if ruta.exists():
         respaldo = ruta.with_name(ruta.name + ".bak")
-        shutil.copy2(ruta, respaldo)
-        os.chmod(respaldo, 0o600)
-    ruta.write_text(contenido, encoding="utf-8", newline="\n")
-    os.chmod(ruta, 0o600)
+        _escribir_privado(respaldo, ruta.read_bytes())
+    _escribir_privado(ruta, contenido.encode("utf-8"))
     return respaldo
 
 
@@ -274,22 +288,27 @@ DATABASE_URL — base de datos (Supabase):
   Si lo deja vacío en desarrollo, se usa SQLite local (no sirve para producción)."""
 
 
-def _pedir_valido(entrada: Entrada, pregunta: str, validar, secreto: bool = False, por_defecto: str = ""):
-    """Repite la pregunta hasta que el valor sea válido. Devuelve el valor (puede ser vacío si es opcional)."""
+def _pedir_valido(
+    entrada: Entrada, pregunta: str, validar, secreto: bool = False, por_defecto: str = "", obligatorio: bool = False,
+):
+    """Repite la pregunta hasta que el valor sea válido. Devuelve vacío sólo si no es obligatorio."""
     while True:
         valor = entrada.secreto(pregunta) if secreto else entrada.texto(pregunta, por_defecto)
         if not valor:
-            return ""
+            if not obligatorio:
+                return ""
+            entrada.error("Este valor es obligatorio")
+            continue
         error = validar(valor)
         if error is None:
             return valor
         entrada.error(error)
 
 
-def _secreto_generado_o_pedido(entrada: Entrada, nombre: str, validar) -> str:
+def _secreto_generado_o_pedido(entrada: Entrada, nombre: str, validar, obligatorio: bool = False) -> str:
     if entrada.si_no(f"¿Generar {nombre} aleatorio (recomendado)?", True):
         return generar_secreto()
-    return _pedir_valido(entrada, f"Ingrese {nombre}", validar, secreto=True)
+    return _pedir_valido(entrada, f"Ingrese {nombre}", validar, secreto=True, obligatorio=obligatorio)
 
 
 def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> dict[str, str]:
@@ -326,19 +345,24 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
         break
 
     entrada.info("\nJWT_SECRET firma las sesiones del panel. Mínimo 32 caracteres; no puede ser el de ejemplo.")
-    v["JWT_SECRET"] = _secreto_generado_o_pedido(entrada, "JWT_SECRET", validar_jwt)
+    v["JWT_SECRET"] = _secreto_generado_o_pedido(entrada, "JWT_SECRET", validar_jwt, obligatorio=True)
 
     if v["ENTORNO"] == "produccion":
         entrada.info("\nMFA_ENCRYPTION_KEY cifra las semillas TOTP de administradores (obligatoria en producción).")
         if entrada.si_no("¿Generar MFA_ENCRYPTION_KEY aleatoria (recomendado)?", True):
             v["MFA_ENCRYPTION_KEY"] = generar_clave_fernet()
         else:
-            v["MFA_ENCRYPTION_KEY"] = _pedir_valido(entrada, "Ingrese MFA_ENCRYPTION_KEY", validar_fernet, secreto=True)
+            v["MFA_ENCRYPTION_KEY"] = _pedir_valido(
+                entrada, "Ingrese MFA_ENCRYPTION_KEY", validar_fernet, secreto=True, obligatorio=True,
+            )
 
     entrada.info("\nWHATSAPP_WEBHOOK_TOKEN: secreto compartido con Evolution API (cabecera X-Webhook-Token).")
     if entrada.si_no("¿Configurar WhatsApp ahora?", True):
-        v["WHATSAPP_WEBHOOK_TOKEN"] = _secreto_generado_o_pedido(entrada, "WHATSAPP_WEBHOOK_TOKEN",
-                                                                 lambda x: validar_secreto("WHATSAPP_WEBHOOK_TOKEN", x))
+        v["WHATSAPP_WEBHOOK_TOKEN"] = _secreto_generado_o_pedido(
+            entrada, "WHATSAPP_WEBHOOK_TOKEN",
+            lambda x: validar_secreto("WHATSAPP_WEBHOOK_TOKEN", x),
+            obligatorio=True,
+        )
     else:
         v["WHATSAPP_WEBHOOK_TOKEN"] = ""
         entrada.info("  WhatsApp: desactivado. El webhook rechazará todas las llamadas.")
@@ -386,7 +410,8 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
         entrada.info("  Sin clave: los mensajes se clasifican por palabras clave.")
 
     if v["ENTORNO"] == "produccion":
-        v["DOMINIO"] = entrada.texto("DOMINIO público (sin https://, p. ej. panel.ejemplo.cl)", "panel.ejemplo.cl")
+        dominio_bruto = entrada.texto("DOMINIO público (sin https://, p. ej. panel.ejemplo.cl)", "panel.ejemplo.cl")
+        v["DOMINIO"] = re.sub(r"^https?://", "", dominio_bruto.strip(), flags=re.IGNORECASE).split("/")[0]
         por_defecto_cors = f"https://{v['DOMINIO']}" if v["DOMINIO"] else "https://panel.ejemplo.cl"
     else:
         por_defecto_cors = "http://localhost:3000"

@@ -36,6 +36,16 @@ _MAGIC_DOC = {
 }
 
 
+_MIME_POR_EXT = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
 def archivo(file):
     nombre = PurePath((file.filename or "").replace("\\", "/")).name
     ext = PurePath(nombre).suffix.lower()
@@ -46,7 +56,7 @@ def archivo(file):
         raise HTTPException(413, "El archivo debe contener datos y pesar como máximo 20 MiB")
     if not any(data.startswith(m) for m in _MAGIC_DOC[ext]):
         raise HTTPException(415, "El contenido del archivo no coincide con su extensión")
-    return nombre, data, file.content_type or "application/octet-stream"
+    return nombre, data, _MIME_POR_EXT[ext]
 
 
 @router.get("")
@@ -62,11 +72,12 @@ def listar(edificio_id: str, user: User, db: Session = Depends(get_db)):
 def subir(edificio_id: str, user: Admin, file: UploadFile = File(...), titulo: str = Form(..., min_length=3, max_length=160),
           categoria: str = Form("general", max_length=30), publico_comunidad: bool = Form(False),
           vence: date | None = Form(None), db: Session = Depends(get_db)):
-    edificio(db, user, edificio_id, True)
+    edificio(db, user, edificio_id)
     datos_archivo = archivo(file)
     cfg = docmind.configuracion(edificio_id)
     result = docmind.request(edificio_id, "POST", "/documents", params={"project_id": cfg["project_id"]},
                              files={"file": datos_archivo})
+    edificio(db, user, edificio_id, True)
     try:
         externo_id = str(UUID(result["document_id"]))
     except (KeyError, ValueError, TypeError):
@@ -125,9 +136,10 @@ def descargar(edificio_id: str, documento_id: int, user: User, db: Session = Dep
 
 @router.post("/{documento_id}/versiones", status_code=202)
 def version(edificio_id: str, documento_id: int, user: Admin, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    edificio(db, user, edificio_id, True)
+    edificio(db, user, edificio_id)
     d = autorizado(db, user, edificio_id, documento_id)
     result = docmind.request(edificio_id, "POST", f"/documents/{d.externo_id}/versions", files={"file": archivo(file)})
+    edificio(db, user, edificio_id, True)
     auditar(db, user, edificio_id, "documento.version", d.id)
     db.commit()
     return result

@@ -44,8 +44,14 @@ def estado_cuenta(edificio_id: str, unidad_id: int, user: User, db: Session = De
 
 @router.get("/pagos/{pago_id}/comprobante.pdf")
 def comprobante(edificio_id: str, pago_id: int, user: User, db: Session = Depends(get_db)):
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Permisos insuficientes")
     ed = edificio(db, user, edificio_id)
     p = recurso(db, Pago, edificio_id, pago_id)
+    if user.rol == Rol.residente:
+        me = db.get(Residente, user.residente_id)
+        if not me or not p.unidad_id or p.unidad_id != me.unidad_id:
+            raise HTTPException(403, "Sólo puede consultar su unidad")
     if not p.unidad_id:
         raise HTTPException(409, "Pago pendiente de asignación a unidad")
     u = propia(db, user, edificio_id, p.unidad_id)

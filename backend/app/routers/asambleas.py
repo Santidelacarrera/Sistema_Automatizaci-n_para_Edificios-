@@ -1,17 +1,20 @@
 """Consultas comunitarias trazables. No certifica validez jurídica de una votación."""
+from datetime import date as dt_date
 import hashlib
 import re
 import secrets
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from pydantic import Field
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import utcnow
 from ..db import get_db
 from ..models import Residente, Rol, Unidad
-from ..operation_schemas import ActaIn, AsambleaIn, ParticipanteIn, VotoIn
+from ..operation_schemas import ActaIn, AsambleaIn, Entrada, ParticipanteIn, VotoIn
 from ..operations_models import Asamblea, ParticipanteAsamblea, Voto
 from ..services.notifications import notificar
 from .operaciones import Admin, User, auditar, edificio, ficha, recurso
@@ -103,8 +106,10 @@ def asistencia(edificio_id: str, asamblea_id: int, user: User, db: Session = Dep
 
 @router.post("/{asamblea_id}/votos", status_code=201)
 def votar(edificio_id: str, asamblea_id: int, body: VotoIn, user: User, db: Session = Depends(get_db)):
-    edificio(db, user, edificio_id, True)
-    a = recurso(db, Asamblea, edificio_id, asamblea_id)
+    edificio(db, user, edificio_id)
+    a = db.scalar(select(Asamblea).where(Asamblea.id == asamblea_id, Asamblea.edificio_id == edificio_id).with_for_update())
+    if not a:
+        raise HTTPException(404, "Asamblea no existe en este edificio")
     if a.estado != "abierta":
         raise HTTPException(409, "La votación no está abierta")
     p = mi_participacion(db, edificio_id, a.id, user)
@@ -144,8 +149,16 @@ def informe_comite(edificio_id: str, user: Admin, db: Session = Depends(get_db))
     from ..models import Cargo, Pago
     from ..operations_models import CompromisoAsamblea, Incidencia
     ed = edificio(db, user, edificio_id)
-    asambleas = db.scalars(select(Asamblea).where(Asamblea.edificio_id == edificio_id).order_by(Asamblea.id.desc())).all()
-    compromisos = db.scalars(select(CompromisoAsamblea).where(CompromisoAsamblea.edificio_id == edificio_id)).all()
+    asambleas_total = db.scalar(select(func.count(Asamblea.id)).where(Asamblea.edificio_id == edificio_id)) or 0
+    ultima_asamblea = db.scalar(
+        select(Asamblea).where(Asamblea.edificio_id == edificio_id).order_by(Asamblea.id.desc()).limit(1)
+    )
+    comp_cumplidos, comp_pendientes = db.execute(
+        select(
+            func.coalesce(func.sum(case((CompromisoAsamblea.estado == "cumplido", 1), else_=0)), 0),
+            func.coalesce(func.sum(case((CompromisoAsamblea.estado != "cumplido", 1), else_=0)), 0),
+        ).where(CompromisoAsamblea.edificio_id == edificio_id)
+    ).one()
     incidencias_abiertas = db.scalar(select(func.count(Incidencia.id)).where(
         Incidencia.edificio_id == edificio_id, Incidencia.estado.not_in(["resuelta", "cerrada"]),
     )) or 0
@@ -155,10 +168,10 @@ def informe_comite(edificio_id: str, user: Admin, db: Session = Depends(get_db))
     )) or 0)
     return {
         "edificio": ed.nombre,
-        "asambleas_total": len(asambleas),
-        "ultima_asamblea": ficha(asambleas[0], CAMPOS) if asambleas else None,
-        "compromisos_pendientes": sum(1 for c in compromisos if c.estado != "cumplido"),
-        "compromisos_cumplidos": sum(1 for c in compromisos if c.estado == "cumplido"),
+        "asambleas_total": int(asambleas_total),
+        "ultima_asamblea": ficha(ultima_asamblea, CAMPOS) if ultima_asamblea else None,
+        "compromisos_pendientes": int(comp_pendientes or 0),
+        "compromisos_cumplidos": int(comp_cumplidos or 0),
         "incidencias_abiertas": incidencias_abiertas,
         "deuda_pendiente": round(deuda, 2),
         "recaudado_acumulado": round(recaudado, 2),
@@ -194,11 +207,13 @@ def detalle(edificio_id: str, asamblea_id: int, user: User, db: Session = Depend
     admin = user.rol in (Rol.admin, Rol.superadmin)
     if a.estado == "borrador" and not admin:
         raise HTTPException(404, "Asamblea no publicada")
-    ps = db.scalars(select(ParticipanteAsamblea).where(ParticipanteAsamblea.asamblea_id == a.id)).all()
-    votos = db.scalars(select(Voto).where(Voto.asamblea_id == a.id)).all()
-    pesos = {p.id: p.coeficiente for p in ps}
+    from decimal import Decimal
+    ps = db.scalars(select(ParticipanteAsamblea).where(
+        ParticipanteAsamblea.edificio_id == edificio_id, ParticipanteAsamblea.asamblea_id == a.id)).all()
+    votos = db.scalars(select(Voto).where(Voto.edificio_id == edificio_id, Voto.asamblea_id == a.id)).all()
+    pesos = {p.id: Decimal(str(p.coeficiente)) for p in ps}
     resultados = [{"opcion": op, "votos": sum(v.opcion == idx for v in votos),
-                   "coeficiente": float(sum(pesos[v.participante_id] for v in votos if v.opcion == idx))}
+                   "coeficiente": float(round(sum((pesos[v.participante_id] for v in votos if v.opcion == idx), Decimal("0")), 4))}
                   for idx, op in enumerate(a.opciones)] if a.estado == "cerrada" else None
     propio = next((p for p in ps if p.residente_id == user.residente_id), None)
     voto = next((v for v in votos if propio and v.participante_id == propio.id), None)
@@ -208,6 +223,18 @@ def detalle(edificio_id: str, asamblea_id: int, user: User, db: Session = Depend
             "mi_recibo": voto.recibo if voto else None,
             "padron": [ficha(p, "residente_id unidad_id coeficiente presente") for p in ps] if admin else [],
             "validez_juridica_verificada": False}
+
+
+class CompromisoIn(Entrada):
+    titulo: str = Field(min_length=3, max_length=160)
+    responsable_id: int | None = Field(None, ge=1, le=2147483647)
+    vencimiento: dt_date | None = None
+    notas: str = Field("", max_length=500)
+
+
+class CompromisoPatch(Entrada):
+    estado: Literal["pendiente", "en_progreso", "cumplido"] | None = None
+    notas: str | None = Field(None, max_length=500)
 
 
 @router.get("/{asamblea_id}/compromisos")
@@ -220,35 +247,19 @@ def listar_compromisos(edificio_id: str, asamblea_id: int, user: User, db: Sessi
     return [ficha(c, "id asamblea_id titulo responsable_id vencimiento estado notas creado")
             for c in db.scalars(select(CompromisoAsamblea).where(
                 CompromisoAsamblea.edificio_id == edificio_id, CompromisoAsamblea.asamblea_id == a.id)
-                .order_by(CompromisoAsamblea.id))]
+                .order_by(CompromisoAsamblea.id).limit(200))]
 
 
 @router.post("/{asamblea_id}/compromisos", status_code=201)
-def crear_compromiso(edificio_id: str, asamblea_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
-    from datetime import date as dt_date
+def crear_compromiso(edificio_id: str, asamblea_id: int, body: CompromisoIn, user: Admin, db: Session = Depends(get_db)):
     from ..operations_models import CompromisoAsamblea
     edificio(db, user, edificio_id, True)
     a = recurso(db, Asamblea, edificio_id, asamblea_id)
-    titulo = str(body.get("titulo") or "").strip()
-    if len(titulo) < 3 or len(titulo) > 160:
-        raise HTTPException(422, "El título del compromiso debe tener entre 3 y 160 caracteres")
-    resp_id = body.get("responsable_id")
-    resp_int = None
-    if resp_id is not None and resp_id != "":
-        if isinstance(resp_id, bool):
-            raise HTTPException(422, "responsable_id inválido")
-        try:
-            resp_int = int(resp_id)
-        except (ValueError, TypeError):
-            raise HTTPException(422, "responsable_id inválido") from None
-        recurso(db, Residente, edificio_id, resp_int)
-    try:
-        venc = dt_date.fromisoformat(str(body["vencimiento"])) if body.get("vencimiento") else None
-    except ValueError:
-        raise HTTPException(422, "Fecha de vencimiento inválida (use AAAA-MM-DD)") from None
-    c = CompromisoAsamblea(edificio_id=edificio_id, asamblea_id=a.id, titulo=titulo,
-                           responsable_id=resp_int, vencimiento=venc,
-                           notas=str(body.get("notas") or "")[:500])
+    if body.responsable_id is not None:
+        recurso(db, Residente, edificio_id, body.responsable_id)
+    c = CompromisoAsamblea(edificio_id=edificio_id, asamblea_id=a.id, titulo=body.titulo,
+                           responsable_id=body.responsable_id, vencimiento=body.vencimiento,
+                           notas=body.notas)
     db.add(c)
     db.flush()
     auditar(db, user, edificio_id, "asamblea.compromiso_creado", a.id, compromiso_id=c.id)
@@ -257,7 +268,7 @@ def crear_compromiso(edificio_id: str, asamblea_id: int, body: dict, user: Admin
 
 
 @router.patch("/{asamblea_id}/compromisos/{compromiso_id}")
-def actualizar_compromiso(edificio_id: str, asamblea_id: int, compromiso_id: int, body: dict,
+def actualizar_compromiso(edificio_id: str, asamblea_id: int, compromiso_id: int, body: CompromisoPatch,
                           user: Admin, db: Session = Depends(get_db)):
     from ..operations_models import CompromisoAsamblea
     edificio(db, user, edificio_id, True)
@@ -265,12 +276,10 @@ def actualizar_compromiso(edificio_id: str, asamblea_id: int, compromiso_id: int
     c = recurso(db, CompromisoAsamblea, edificio_id, compromiso_id)
     if c.asamblea_id != asamblea_id:
         raise HTTPException(404, "Compromiso no pertenece a esta asamblea")
-    estado = str(body.get("estado") or c.estado)
-    if estado not in ("pendiente", "en_progreso", "cumplido"):
-        raise HTTPException(422, "Estado de compromiso inválido")
-    c.estado = estado
-    if "notas" in body:
-        c.notas = str(body["notas"] or "")[:500]
+    if body.estado is not None:
+        c.estado = body.estado
+    if body.notas is not None:
+        c.notas = body.notas
     auditar(db, user, edificio_id, "asamblea.compromiso_actualizado", asamblea_id,
             compromiso_id=c.id, estado=c.estado)
     db.commit()
@@ -286,12 +295,15 @@ def acta_pdf(edificio_id: str, asamblea_id: int, user: User, db: Session = Depen
     a = recurso(db, Asamblea, edificio_id, asamblea_id)
     if a.estado != "cerrada":
         raise HTTPException(409, "El acta PDF se emite cuando la asamblea está cerrada")
-    ps = db.scalars(select(ParticipanteAsamblea).where(ParticipanteAsamblea.asamblea_id == a.id)).all()
-    votos = db.scalars(select(Voto).where(Voto.asamblea_id == a.id)).all()
-    pesos = {p.id: p.coeficiente for p in ps}
-    compromisos = db.scalars(select(CompromisoAsamblea).where(CompromisoAsamblea.asamblea_id == a.id)).all()
+    from decimal import Decimal
+    ps = db.scalars(select(ParticipanteAsamblea).where(
+        ParticipanteAsamblea.edificio_id == edificio_id, ParticipanteAsamblea.asamblea_id == a.id)).all()
+    votos = db.scalars(select(Voto).where(Voto.edificio_id == edificio_id, Voto.asamblea_id == a.id)).all()
+    pesos = {p.id: Decimal(str(p.coeficiente)) for p in ps}
+    compromisos = db.scalars(select(CompromisoAsamblea).where(
+        CompromisoAsamblea.edificio_id == edificio_id, CompromisoAsamblea.asamblea_id == a.id)).all()
     filas = [[op, str(sum(v.opcion == idx for v in votos)),
-              f"{float(sum(pesos[v.participante_id] for v in votos if v.opcion == idx)):.4f}"]
+              f"{round(sum((pesos[v.participante_id] for v in votos if v.opcion == idx), Decimal('0')), 4):.4f}"]
              for idx, op in enumerate(a.opciones)]
     notas = [
         f"Agenda: {a.agenda}",

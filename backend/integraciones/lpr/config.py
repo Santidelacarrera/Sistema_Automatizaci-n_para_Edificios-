@@ -1,4 +1,5 @@
 """Configuración del traductor LPR, leída del entorno (nunca del repositorio)."""
+import math
 import os
 from dataclasses import dataclass
 
@@ -20,13 +21,19 @@ class Config:
                   if not env.get(v)]
         if faltan:
             raise RuntimeError(f"Faltan variables de entorno: {', '.join(faltan)}")
+        confianza = float(env.get("LPR_CONFIANZA_MINIMA", "0.85"))
+        if not math.isfinite(confianza) or not 0.0 <= confianza <= 1.0:
+            raise ValueError("LPR_CONFIANZA_MINIMA debe estar entre 0 y 1")
+        dedup_s = int(env.get("LPR_DEDUP_SEGUNDOS", "30"))
+        if dedup_s < 0:
+            raise ValueError("LPR_DEDUP_SEGUNDOS debe ser >= 0")
         return cls(
             backend_url=env["LPR_BACKEND_URL"].rstrip("/"),
             edificio_id=env["LPR_EDIFICIO_ID"],
             device_key=env["LPR_DEVICE_KEY"],
             token_camara=env["LPR_TOKEN_CAMARA"],
-            confianza_minima=float(env.get("LPR_CONFIANZA_MINIMA", "0.85")),
-            dedup_segundos=int(env.get("LPR_DEDUP_SEGUNDOS", "30")),
+            confianza_minima=confianza,
+            dedup_segundos=dedup_s,
             adaptador=env.get("LPR_ADAPTADOR", "generico"),
             redis_url=env.get("LPR_REDIS_URL", ""),
         )

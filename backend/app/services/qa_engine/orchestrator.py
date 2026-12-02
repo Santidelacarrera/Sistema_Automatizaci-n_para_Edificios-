@@ -40,19 +40,24 @@ def _indexar_fuente(
     unidad_id: int | None = None,
 ) -> int:
     limpio = sanitizar_entrada_externa(texto)
-    if not limpio.strip():
-        return 0
-    h = hashlib.sha256(f"{titulo}|{publico_comunidad}|{unidad_id}|{limpio}".encode("utf-8")).hexdigest()
+    titulo_limpio = sanitizar_entrada_externa(titulo or "")[:200] or "Documento"
     fuente = db.scalar(select(FuenteConocimiento).where(
         FuenteConocimiento.edificio_id == edificio_id,
         FuenteConocimiento.tipo_fuente == tipo_fuente,
         FuenteConocimiento.referencia_id == referencia_id,
     ))
+    if not limpio.strip():
+        if fuente:
+            db.query(FragmentoConocimiento).filter(FragmentoConocimiento.fuente_id == fuente.id).delete()
+            db.delete(fuente)
+            db.flush()
+        return 0
+    h = hashlib.sha256(f"{titulo_limpio}|{publico_comunidad}|{unidad_id}|{limpio}".encode("utf-8")).hexdigest()
     if fuente and fuente.hash_contenido == h:
         return 0
     if fuente:
         db.query(FragmentoConocimiento).filter(FragmentoConocimiento.fuente_id == fuente.id).delete()
-        fuente.titulo = titulo[:200]
+        fuente.titulo = titulo_limpio
         fuente.publico_comunidad = publico_comunidad
         fuente.unidad_id = unidad_id
         fuente.hash_contenido = h
@@ -62,7 +67,7 @@ def _indexar_fuente(
             edificio_id=edificio_id,
             tipo_fuente=tipo_fuente,
             referencia_id=referencia_id,
-            titulo=titulo[:200],
+            titulo=titulo_limpio,
             publico_comunidad=publico_comunidad,
             unidad_id=unidad_id,
             hash_contenido=h,
@@ -70,7 +75,7 @@ def _indexar_fuente(
         db.add(fuente)
         db.flush()
 
-    chunks = chunkear_documento(limpio, titulo=titulo)
+    chunks = chunkear_documento(limpio, titulo=titulo_limpio)
     for ch in chunks:
         toks = tokenizar(ch.contenido)
         emb = calcular_embedding(ch.contenido, tokens_extra=toks)
@@ -97,8 +102,10 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
     if not ed:
         return {"fuentes": 0, "fragmentos": 0}
     fragmentos_nuevos = 0
+    activas: set[tuple[str, int]] = set()
 
     for reg in db.scalars(select(ReglamentoInterno).where(ReglamentoInterno.edificio_id == edificio_id, ReglamentoInterno.vigente.is_(True))).all():
+        activas.add(("reglamento", reg.id))
         n = _indexar_fuente(db, edificio_id, "reglamento", reg.id, f"{reg.titulo} v{reg.version}", reg.contenido, publico_comunidad=True)
         fragmentos_nuevos += n
         upsert_memoria_entidad(
@@ -109,21 +116,26 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
         )
 
     for com in db.scalars(select(Comunicado).where(Comunicado.edificio_id == edificio_id).order_by(Comunicado.id.desc()).limit(100)).all():
+        activas.add(("comunicado", com.id))
         fragmentos_nuevos += _indexar_fuente(db, edificio_id, "comunicado", com.id, com.titulo, com.cuerpo, publico_comunidad=True)
 
     for doc in db.scalars(select(Documento).where(Documento.edificio_id == edificio_id).order_by(Documento.id.desc()).limit(150)).all():
+        activas.add(("documento", doc.id))
         cuerpo_doc = f"Documento categoría {doc.categoria}. Vence: {doc.vence or 'sin vencimiento'}."
         fragmentos_nuevos += _indexar_fuente(
             db, edificio_id, "documento", doc.id, doc.titulo, cuerpo_doc, publico_comunidad=bool(doc.publico_comunidad),
         )
 
     for asamb in db.scalars(select(Asamblea).where(Asamblea.edificio_id == edificio_id).order_by(Asamblea.id.desc()).limit(50)).all():
+        activas.add(("asamblea", asamb.id))
         texto_asamb = f"# Agenda\n{asamb.agenda}\n\n# Acta\n{asamb.acta or 'Pendiente de cierre'}"
         fragmentos_nuevos += _indexar_fuente(
-            db, edificio_id, "asamblea", asamb.id, f"Asamblea: {asamb.titulo}", texto_asamb, publico_comunidad=True,
+            db, edificio_id, "asamblea", asamb.id, f"Asamblea: {asamb.titulo}", texto_asamb,
+            publico_comunidad=(asamb.estado != "borrador"),
         )
 
     for esp in db.scalars(select(EspacioComun).where(EspacioComun.edificio_id == edificio_id)).all():
+        activas.add(("espacio", esp.id))
         texto_esp = (
             f"Espacio común {esp.nombre}. Tarifa: CLP {float(esp.tarifa):,.0f}. "
             f"Garantía: CLP {float(esp.garantia):,.0f}. Aforo máximo: {esp.aforo} personas."
@@ -137,11 +149,23 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
         )
 
     for inc in db.scalars(select(Incidencia).where(Incidencia.edificio_id == edificio_id).order_by(Incidencia.id.desc()).limit(100)).all():
+        activas.add(("incidencia", inc.id))
         texto_inc = f"Incidencia #{inc.id} ({inc.estado}, prioridad {inc.prioridad}): {inc.titulo}. {inc.descripcion}"
         fragmentos_nuevos += _indexar_fuente(
             db, edificio_id, "incidencia", inc.id, inc.titulo, texto_inc,
-            publico_comunidad=(inc.unidad_id is None), unidad_id=inc.unidad_id,
+            publico_comunidad=False, unidad_id=inc.unidad_id,
         )
+
+    # Elimina fuentes obsoletas o reglamentos derogados del edificio
+    tipos_gestionados = ("reglamento", "comunicado", "documento", "asamblea", "espacio", "incidencia")
+    for f_old in db.scalars(select(FuenteConocimiento).where(
+        FuenteConocimiento.edificio_id == edificio_id,
+        FuenteConocimiento.tipo_fuente.in_(tipos_gestionados),
+    )).all():
+        if (f_old.tipo_fuente, f_old.referencia_id) not in activas:
+            db.query(FragmentoConocimiento).filter(FragmentoConocimiento.fuente_id == f_old.id).delete()
+            db.delete(f_old)
+    db.flush()
 
     for u in db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id)).all():
         upsert_memoria_entidad(
@@ -202,7 +226,7 @@ def responder_pregunta(
         q_frag = q_frag.where(
             (FragmentoConocimiento.publico_comunidad.is_(True)) | (FragmentoConocimiento.unidad_id == unidad_id_restringida)
         )
-    fragmentos = db.scalars(q_frag).all()
+    fragmentos = db.scalars(q_frag.order_by(FragmentoConocimiento.id.desc()).limit(1000)).all()
 
     vocab = set()
     for f in fragmentos:
@@ -242,7 +266,8 @@ def responder_pregunta(
     ]
     memorias_out = (
         [{"tipo": "episodica", "id": m.id, "tema": m.clave_tema, "resumen": redactar_secretos(m.resumen)} for m in mems_ep]
-        + [{"tipo": "entidad", "id": e.id, "clave": f"{e.entidad_tipo}:{e.entidad_clave}", "hechos": e.hechos_verificados[:3]} for e in mems_ent]
+        + [{"tipo": "entidad", "id": e.id, "clave": f"{e.entidad_tipo}:{e.entidad_clave}",
+            "hechos": [redactar_secretos(str(h)) for h in (e.hechos_verificados or [])[:3]]} for e in mems_ent]
     )
 
     # Construcción de respuesta con regla estricta Zero-Hallucination
@@ -282,10 +307,12 @@ def responder_pregunta(
     registrar_turno_sesion(db, sesion, "usuario", redactar_secretos(pregunta), entidades_detectadas)
     registrar_turno_sesion(db, sesion, "asistente", respuesta_final[:1000], entidades_detectadas)
 
-    if guardar_memoria and clasificacion != "sin_respaldo":
+    if guardar_memoria and clasificacion != "sin_respaldo" and not solo_publico:
         tema = "_".join(exp["tokens_base"][:4]) or "consulta_general"
+        es_privilegiado = user.rol in (Rol.admin, Rol.superadmin)
+        cat_mem = "consulta_privada" if es_privilegiado else "consulta"
         guardar_memoria_episodica(
-            db, edificio_id, categoria="consulta", clave_tema=tema,
+            db, edificio_id, categoria=cat_mem, clave_tema=tema,
             resumen=f"Consulta '{redactar_secretos(pregunta)[:100]}' -> {respuesta_final[:240]}",
             hechos_clave=[f["seccion"] for f in fuentes_out[:3]],
             fuente_ref=f"sesion:{sesion.sesion_uuid}",

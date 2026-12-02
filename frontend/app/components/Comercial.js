@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { clp, operarGlobal } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 import { Estado, fh } from "./ui";
 
 export default function Comercial({ sess, edificios }) {
@@ -12,12 +13,18 @@ export default function Comercial({ sess, edificios }) {
     const resultados = await Promise.all(rutas.map((r) => req("GET", r === "errores" ? "/saas/errores?limit=50" : `/saas/${r}`)));
     setDatos(Object.fromEntries(rutas.map((r, i) => [r, resultados[i]])));
   }
-  useEffect(() => { cargar().catch((e) => setMsg({ ok: false, t: e.message })); }, [sess.token]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { cargar().catch((e) => setMsg({ ok: false, t: mensajeError(e) })); }, [sess.token]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function ver(fn) {
+    if (busy) return false;
+    setBusy(true); setMsg(null);
+    try { await fn(); return true; }
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); return false; } finally { setBusy(false); }
+  }
   async function accion(fn) {
     if (busy) return false;
     setBusy(true); setMsg(null);
     try { await fn(); await cargar(); setMsg({ ok: true, t: "Cambios guardados." }); return true; }
-    catch (e) { setMsg({ ok: false, t: e.message }); return false; } finally { setBusy(false); }
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); return false; } finally { setBusy(false); }
   }
   const form = (fn) => async (e) => {
     e.preventDefault();
@@ -128,14 +135,14 @@ export default function Comercial({ sess, edificios }) {
         )}
       </>}
       {tab === "errores" && <>
-        <p><button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => {})}>Actualizar</button></p>
+        <p><button type="button" className="btn sec" disabled={busy} onClick={() => ver(cargar)}>Actualizar</button></p>
         {datos.errores.length === 0 ? <p className="vacio">Sin errores registrados.</p> : (
           <ul className="items">{datos.errores.map((e) => <li key={e.id}><b>{e.metodo}</b> <code>{e.ruta}</code> · {e.mensaje} <small>{fh(e.creado)}</small></li>)}</ul>
         )}
       </>}
       {tab === "soporte" && <>
         {datos.soporte.length === 0 && <p className="vacio">No hay solicitudes de soporte.</p>}
-        <ul className="items">{datos.soporte.map((t) => <li key={t.id}><button className="mini" disabled={busy} onClick={() => accion(async () => setTicket(await req("GET", `/edificios/${t.edificio_id}/soporte/${t.id}`)))}>{t.titulo}</button> · {t.edificio_id} · {t.estado}</li>)}</ul>
+        <ul className="items">{datos.soporte.map((t) => <li key={t.id}><button className="mini" disabled={busy} onClick={() => ver(async () => setTicket(await req("GET", `/edificios/${t.edificio_id}/soporte/${t.id}`)))}>{t.titulo}</button> · {t.edificio_id} · {t.estado}</li>)}</ul>
         {ticket && <section className="gestion-card"><h3>{ticket.titulo}</h3><ul className="items">{ticket.mensajes.map((m) => <li key={m.id}>{m.texto}</li>)}</ul>
           <form className="gestion-form" onSubmit={form(async (d) => { await req("POST", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}/mensajes`, d); setTicket(await req("GET", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}`)); })}>
             <label>Respuesta de soporte<textarea name="texto" minLength={3} maxLength={6000} required /></label><label>Estado de atención<select name="estado" defaultValue={ticket.estado}><option value="abierto">Abierto</option><option value="en_progreso">En progreso</option><option value="resuelto">Resuelto</option></select></label>

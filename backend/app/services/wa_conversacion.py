@@ -41,7 +41,8 @@ def _qr_png(codigo: str) -> bytes:
 
 
 def _estado(db: Session, telefono: str) -> ConversacionWA | None:
-    c = db.scalar(select(ConversacionWA).where(ConversacionWA.telefono == telefono))
+    tel = telefono[-20:]
+    c = db.scalar(select(ConversacionWA).where(ConversacionWA.telefono == tel).with_for_update())
     if c and utcnow() - c.actualizado > timedelta(minutes=EXPIRA_MIN):
         db.delete(c)
         db.flush()
@@ -50,16 +51,17 @@ def _estado(db: Session, telefono: str) -> ConversacionWA | None:
 
 
 def _guardar(db: Session, telefono: str, estado: str, datos: dict) -> None:
-    c = db.scalar(select(ConversacionWA).where(ConversacionWA.telefono == telefono))
+    tel = telefono[-20:]
+    c = db.scalar(select(ConversacionWA).where(ConversacionWA.telefono == tel))
     if c is None:
-        c = ConversacionWA(telefono=telefono, estado=estado, datos=datos)
+        c = ConversacionWA(telefono=tel, estado=estado, datos=datos)
         db.add(c)
     c.estado, c.datos, c.actualizado = estado, dict(datos), utcnow()  # dict nuevo: SQLAlchemy detecta el cambio
     db.flush()
 
 
 def _olvidar(db: Session, telefono: str) -> None:
-    db.execute(delete(ConversacionWA).where(ConversacionWA.telefono == telefono))
+    db.execute(delete(ConversacionWA).where(ConversacionWA.telefono == telefono[-20:]))
 
 
 def _pregunta(datos: dict) -> str | None:
@@ -133,7 +135,18 @@ def _confirmar(db: Session, r: Residente, telefono: str, datos: dict) -> list[Re
     if not ed or not ed.activo:
         _olvidar(db, telefono)
         return [Respuesta("El servicio de este edificio no está activo en este momento.")]
-    desde, hasta = wa_parser.a_horario(datos)
+    horario = wa_parser.a_horario(datos)
+    if horario is None:
+        _guardar(db, telefono, "pidiendo", datos)
+        return [Respuesta("Necesito que me confirmes día y hora válidos. ¿Para cuándo la reservamos?")]
+    problema = _validar_horario(datos)
+    if problema:
+        datos = dict(datos)
+        datos.pop("fecha", None)
+        datos.pop("hora", None)
+        _guardar(db, telefono, "pidiendo", datos)
+        return [Respuesta(problema)]
+    desde, hasta = horario
     nombre_visita = str(datos["nombre"])[:120]
     try:
         v = access.reservar_visita(db, ed, r.unidad_id, nombre_visita, desde, hasta, datos.get("patente", ""),

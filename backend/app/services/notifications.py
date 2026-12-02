@@ -3,7 +3,7 @@ from datetime import timedelta
 from html import escape
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..config import utcnow
 from ..models import Edificio, Residente, Rol
@@ -48,39 +48,41 @@ def administradores(db, edificio_id):
 _SIN_DESTINO = object()
 
 
-def _entregar_canal(db, n: Notificacion, r: Residente):
-    if n.canal == "email":
-        if not r.email:
+def _entregar_datos_externos(canal: str, titulo: str, texto: str, dest_email: str, dest_tel: str, endpoints: list[str]):
+    if canal == "email":
+        if not dest_email:
             return _SIN_DESTINO
-        return email.enviar(r.email, n.titulo, f"<p>{escape(n.texto)}</p>")
-    if n.canal == "whatsapp":
-        if not r.telefono:
+        return email.enviar(dest_email, titulo, f"<p>{escape(texto)}</p>")
+    if canal == "whatsapp":
+        if not dest_tel:
             return _SIN_DESTINO
-        return whatsapp.enviar(r.telefono, n.texto)
-    if n.canal == "sms":
-        if not r.telefono:
+        return whatsapp.enviar(dest_tel, texto)
+    if canal == "sms":
+        if not dest_tel:
             return _SIN_DESTINO
-        return push_sms.enviar_sms(r.telefono, f"{n.titulo}: {n.texto}")
-    if n.canal == "push":
-        endpoints = db.scalars(select(SuscripcionPush.endpoint).where(
-            SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all()
+        return push_sms.enviar_sms(dest_tel, f"{titulo}: {texto}")
+    if canal == "push":
         if not endpoints:
             return _SIN_DESTINO
         ultimo = None
         for ep in endpoints:
-            ultimo = push_sms.enviar_push(ep, n.titulo, n.texto)
+            ultimo = push_sms.enviar_push(ep, titulo, texto)
             if ultimo.estado == "enviado":
                 return ultimo
         return ultimo
     return _SIN_DESTINO
 
 
-def procesar(db, limite=50):
-    """Entrega al menos una vez: caída tras envío y antes de commit puede repetir el mensaje.
+def _entregar_canal(db, n: Notificacion, r: Residente):
+    endpoints = []
+    if n.canal == "push":
+        endpoints = list(db.scalars(select(SuscripcionPush.endpoint).where(
+            SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all())
+    return _entregar_datos_externos(n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints)
 
-    SKIP LOCKED evita que dos workers envíen simultáneamente la misma fila. Los adaptadores tienen timeout.
-    El fallo de un canal no deshace la operación de negocio que originó la notificación.
-    """
+
+def procesar(db, limite=50):
+    """Entrega síncrona en sesión dada (tests o invocación directa)."""
     filas = db.scalars(select(Notificacion).where(
         Notificacion.estado.in_(["pendiente", "reintento"]), Notificacion.proximo_intento <= utcnow())
         .order_by(Notificacion.id).limit(limite).with_for_update(skip_locked=True)).all()
@@ -113,4 +115,70 @@ def procesar(db, limite=50):
         n.proximo_intento = utcnow() + timedelta(seconds=min(30 * 2 ** n.intentos, 3600))
         resultado["fallidos"] += 1
     db.flush()
+    return resultado
+
+
+def procesar_desacoplado(session_factory, limite=50):
+    """Reclama lotes en tx corta, ejecuta I/O fuera de locks DB y persiste el resultado final."""
+    resultado = {"enviados": 0, "fallidos": 0, "cancelados": 0}
+    trabajos = []
+    ahora = utcnow()
+    with session_factory() as db:
+        # Recupera filas atascadas en 'enviando' cuyo lease expiró (>5 min).
+        db.execute(update(Notificacion).where(
+            Notificacion.estado == "enviando",
+            Notificacion.proximo_intento <= ahora,
+        ).values(estado="reintento"))
+        filas = db.scalars(select(Notificacion).where(
+            Notificacion.estado.in_(["pendiente", "reintento"]), Notificacion.proximo_intento <= ahora)
+            .order_by(Notificacion.id).limit(limite).with_for_update(skip_locked=True)).all()
+        for n in filas:
+            r, ed = db.get(Residente, n.residente_id), db.get(Edificio, n.edificio_id)
+            if not r or not r.activo or r.edificio_id != n.edificio_id or not ed or not ed.activo:
+                n.estado = "cancelado"
+                resultado["cancelados"] += 1
+                continue
+            n.estado = "enviando"
+            n.intentos += 1
+            n.proximo_intento = ahora + timedelta(minutes=5)
+            endpoints = []
+            if n.canal == "push":
+                endpoints = list(db.scalars(select(SuscripcionPush.endpoint).where(
+                    SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all())
+            trabajos.append((n.id, n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints, n.intentos))
+        db.commit()
+
+    for nid, canal, titulo, texto, dest_email, dest_tel, endpoints, intento_actual in trabajos:
+        motivo = ""
+        sin_destino = False
+        enviado_ok = False
+        transitorio = True
+        try:
+            res = _entregar_datos_externos(canal, titulo, texto, dest_email, dest_tel, endpoints)
+            if res is _SIN_DESTINO:
+                sin_destino = True
+            elif res.estado == "enviado":
+                enviado_ok = True
+            else:
+                transitorio = res.transitorio
+                motivo = res.motivo or ""
+        except Exception:
+            transitorio = True
+        with session_factory() as db:
+            n = db.get(Notificacion, nid)
+            if not n:
+                continue
+            if sin_destino:
+                n.intentos = max(0, intento_actual - 1)
+                n.estado = "cancelado"
+                resultado["cancelados"] += 1
+            elif enviado_ok:
+                n.estado, n.ultimo_error = "enviado", ""
+                resultado["enviados"] += 1
+            else:
+                n.estado = "reintento" if transitorio and intento_actual < 5 else "fallido"
+                n.ultimo_error = (motivo or "El proveedor no confirmó la entrega; revise su configuración.")[:200]
+                n.proximo_intento = utcnow() + timedelta(seconds=min(30 * 2 ** intento_actual, 3600))
+                resultado["fallidos"] += 1
+            db.commit()
     return resultado

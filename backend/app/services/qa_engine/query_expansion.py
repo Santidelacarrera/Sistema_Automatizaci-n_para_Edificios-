@@ -7,8 +7,8 @@ STOPWORDS_ES = {
     "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "a", "en", "con", "por",
     "para", "que", "como", "cual", "cuales", "quien", "quienes", "donde", "cuando", "cuanto", "cuanta",
     "cuantos", "y", "o", "u", "pero", "si", "no", "su", "sus", "mi", "mis", "tu", "tus", "es", "son",
-    "esta", "estan", "hay", "tiene", "tienen", "sobre", "entre", "hasta", "desde", "sobre", "ese", "esa",
-    "eso", "esto", "esta", "aqui", "alli", "se", "me", "te", "lo", "le", "les",
+    "esta", "estan", "hay", "tiene", "tienen", "sobre", "entre", "hasta", "desde", "ese", "esa",
+    "eso", "esto", "aqui", "alli", "se", "me", "te", "lo", "le", "les",
 }
 
 SINONIMOS_DOMINIO: dict[str, list[str]] = {
@@ -90,22 +90,27 @@ def expandir_consulta(
             resuelta = f"{resuelta} ({extra_ctx[:140]})"
 
     expandidos: list[str] = list(tokenizar(resuelta))
+    expandidos_set: set[str] = set(expandidos)
     sinonimos_usados: list[str] = []
 
-    # 2. Tolerancia a typos contra vocabulario indexado o diccionario de dominio
+    # 2. Tolerancia a typos contra vocabulario indexado o diccionario de dominio (acotado contra DoS)
     vocab_total = set(_INVERSO.keys()) | (vocabulario_indexado or set())
-    for t in base_toks:
+    vocab_lista = sorted(vocab_total)[:2000] if len(vocab_total) > 2000 else list(vocab_total)
+    for t in list(dict.fromkeys(base_toks))[:12]:
         if len(t) >= 4 and t not in vocab_total:
-            cercanos = get_close_matches(t, vocab_total, n=2, cutoff=0.78)
+            cands = [w for w in vocab_lista if abs(len(w) - len(t)) <= 2]
+            cercanos = get_close_matches(t, cands, n=2, cutoff=0.78)
             for c in cercanos:
-                if c not in expandidos:
+                if c not in expandidos_set:
+                    expandidos_set.add(c)
                     expandidos.append(c)
                     sinonimos_usados.append(f"{t}~{c}")
 
     # 3. Expansión de sinónimos y jerga del dominio
     for t in list(expandidos):
         for syn in _INVERSO.get(t, ()):
-            if syn not in expandidos:
+            if syn not in expandidos_set:
+                expandidos_set.add(syn)
                 expandidos.append(syn)
                 sinonimos_usados.append(f"{t}->{syn}")
 

@@ -40,6 +40,8 @@ function GenerarGastos({ api, unidades, onGenerado }) {
     const x = {};
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodo)) x.periodo = "Elige el mes y el año.";
     if (!venc) x.venc = "Indica la fecha de vencimiento.";
+    const fPct = Number(fondo);
+    if (fondo === "" || !Number.isFinite(fPct) || fPct < 0 || fPct > 100) x.fondo = "El fondo debe estar entre 0 y 100%.";
     filas.forEach((f) => {
       if (!f.concepto.trim()) x[`c${f.k}`] = "Escribe el concepto.";
       if (!(Number(f.monto) > 0)) x[`m${f.k}`] = "El monto debe ser mayor que 0.";
@@ -49,13 +51,14 @@ function GenerarGastos({ api, unidades, onGenerado }) {
   };
   const pedirConfirmacion = (e) => { e.preventDefault(); setMsg(null); if (validar()) setConfirmar(true); else setMsg({ ok: false, t: "Revisa los campos marcados." }); };
   const generar = async () => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       const r = await api.generarGastos({ periodo, vencimiento: venc, fondo_reserva_pct: Number(fondo) || 0, gastos: filas.map(({ k, ...g }) => ({ ...g, concepto: g.concepto.trim(), monto: Number(g.monto) })) });
       setMsg({ ok: true, t: `Gastos de ${periodo} generados: ${clp(r.total)} repartidos entre ${r.unidades} departamentos.` });
       setConfirmar(false); setFilas([FILA()]); onGenerado();
-    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); setConfirmar(false); }
-    setBusy(false);
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); setConfirmar(false); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -64,7 +67,7 @@ function GenerarGastos({ api, unidades, onGenerado }) {
       <div className="grid-form">
         <Campo id="gg-periodo" label="Mes" error={err.periodo}><input id="gg-periodo" type="month" value={periodo} onChange={(e) => setPeriodo(e.target.value)} aria-invalid={!!err.periodo} /></Campo>
         <Campo id="gg-venc" label="Vence el" error={err.venc}><input id="gg-venc" type="date" value={venc} onChange={(e) => setVenc(e.target.value)} aria-invalid={!!err.venc} /></Campo>
-        <Campo id="gg-fondo" label="Fondo de reserva (%)" ayuda="Opcional. Se suma sobre los gastos ordinarios y se reparte por coeficiente; 0 no agrega nada."><input id="gg-fondo" type="number" min="0" max="100" step="0.5" value={fondo} onChange={(e) => setFondo(e.target.value)} /></Campo>
+        <Campo id="gg-fondo" label="Fondo de reserva (%)" error={err.fondo} ayuda="Opcional. Se suma sobre los gastos ordinarios y se reparte por coeficiente; 0 no agrega nada."><input id="gg-fondo" type="number" min="0" max="100" step="0.5" value={fondo} onChange={(e) => setFondo(e.target.value)} aria-invalid={!!err.fondo} /></Campo>
       </div>
       <fieldset className="gastos-filas">
         <legend>Gastos del mes</legend>
@@ -107,9 +110,10 @@ function Periodos({ periodos, api }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(null);
   const enviar = async (p) => {
+    if (busy) return;
     setBusy(p); setMsg(null);
-    try { setMsg(textoEnvio(await api.enviarGastos(p))); } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
-    setBusy(null);
+    try { setMsg(textoEnvio(await api.enviarGastos(p))); } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(null); }
   };
   return (
     <section aria-labelledby="pg-titulo" className="lista-reservas">
@@ -132,12 +136,14 @@ function Cartola({ api, onListo }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const enviar = async (e) => {
-    e.preventDefault(); setMsg(null); setRes(null);
+    e.preventDefault();
+    if (busy) return;
+    setMsg(null); setRes(null);
     if (!archivo) { setMsg({ ok: false, t: "Elige el archivo CSV de la cartola." }); return; }
     if (archivo.size > 5_000_000) { setMsg({ ok: false, t: "El archivo supera 5 MB. Divídalo por meses." }); return; }
     setBusy(true);
-    try { setRes(await api.conciliar(archivo)); onListo(); } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
-    setBusy(false);
+    try { setRes(await api.conciliar(archivo)); onListo(); } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   return (
     <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="ca-titulo">
@@ -170,7 +176,9 @@ function Circular({ api }) {
   const [busy, setBusy] = useState(false);
   const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const enviar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault();
+    if (busy) return;
+    setMsg(null);
     const x = {};
     if (!asunto.trim()) x.asunto = "Escribe el asunto.";
     if (!cuerpo.trim()) x.cuerpo = "Escribe el mensaje.";
@@ -181,8 +189,8 @@ function Circular({ api }) {
       // Texto plano del administrador → párrafos HTML escapados (nunca HTML suelto en el correo).
       const html = cuerpo.trim().split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
       setMsg(textoEnvio(await api.enviarCircular({ asunto: asunto.trim(), cuerpo_html: html })));
-    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
-    setBusy(false);
+    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
+    finally { setBusy(false); }
   };
   return (
     <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="ci-titulo">
@@ -190,7 +198,7 @@ function Circular({ api }) {
       <p className="ayuda">Se envía por correo a todos los residentes activos que tengan correo registrado.</p>
       <Campo id="ci-asunto" label="Asunto" error={err.asunto}><input id="ci-asunto" value={asunto} onChange={(e) => setAsunto(e.target.value)} maxLength={150} aria-invalid={!!err.asunto} /></Campo>
       <Campo id="ci-cuerpo" label="Mensaje" error={err.cuerpo} ayuda="Una línea en blanco separa los párrafos.">
-        <textarea id="ci-cuerpo" rows={8} value={cuerpo} onChange={(e) => setCuerpo(e.target.value)} aria-invalid={!!err.cuerpo} />
+        <textarea id="ci-cuerpo" rows={8} maxLength={10000} value={cuerpo} onChange={(e) => setCuerpo(e.target.value)} aria-invalid={!!err.cuerpo} />
       </Campo>
       <div className="acciones"><button className="btn" disabled={busy}>Enviar a los residentes</button></div>
       <Aviso msg={msg} />
@@ -209,28 +217,31 @@ function Medidores({ api, unidades }) {
   const [comparativa, setComparativa] = useState(null);
   const [errComp, setErrComp] = useState(null);
   const enviar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault();
+    if (busy) return;
+    setMsg(null);
     const x = {};
     if (!f.unidad_id) x.unidad_id = "Elige el departamento.";
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(f.periodo)) x.periodo = "Elige el mes.";
-    if (f.consumo === "" || Number(f.consumo) < 0) x.consumo = "Escribe el consumo (0 o más).";
+    const cons = Number(f.consumo);
+    if (f.consumo === "" || !Number.isFinite(cons) || cons < 0) x.consumo = "Escribe el consumo (0 o más).";
     setErr(x);
     if (Object.keys(x).length) return;
     setBusy(true);
     try {
-      await api.cargarLectura({ unidad_id: Number(f.unidad_id), periodo: f.periodo, servicio: f.servicio, consumo: Number(f.consumo) });
+      await api.cargarLectura({ unidad_id: Number(f.unidad_id), periodo: f.periodo, servicio: f.servicio, consumo: cons });
       setMsg({ ok: true, t: "Lectura guardada." }); setF({ ...f, consumo: "" });
-    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
-    setBusy(false);
+    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
+    finally { setBusy(false); }
   };
   const compararConsumos = async (e) => {
     e.preventDefault();
-    if (!api.operar) return;
+    if (busy || !api.operar) return;
     setBusy(true); setErrComp(null);
     try {
       setComparativa(await api.operar("GET", `/medidores/comparar?periodo_a=${encodeURIComponent(compPeriodoA)}&periodo_b=${encodeURIComponent(compPeriodoB)}`));
-    } catch (x2) { setErrComp({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
-    setBusy(false);
+    } catch (x2) { setErrComp({ ok: false, t: mensajeError(x2) }); }
+    finally { setBusy(false); }
   };
   return (
     <div className="seccion-vista">
@@ -281,7 +292,8 @@ function MultasYFondo({ api, unidades, onChange }) {
 
   const cargarFondo = async () => {
     if (!api.operar) return;
-    try { setFondo(await api.operar("GET", "/finanzas/fondo-reserva")); } catch {}
+    try { setFondo(await api.operar("GET", "/finanzas/fondo-reserva")); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
   };
   useEffect(() => { cargarFondo(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -290,33 +302,47 @@ function MultasYFondo({ api, unidades, onChange }) {
   }
 
   const aplicarMulta = async (e) => {
-    e.preventDefault(); setMsg(null); setBusy(true);
+    e.preventDefault();
+    if (busy) return;
+    const m = Number(multa.monto);
+    if (!multa.unidad_id || !Number.isFinite(m) || m <= 0 || m > 999_999_999 || !multa.motivo.trim()) {
+      setMsg({ ok: false, t: "Completa el departamento, un monto válido y el motivo de la multa." });
+      return;
+    }
+    setMsg(null); setBusy(true);
     try {
       const r = await api.operar("POST", "/finanzas/multas", {
         unidad_id: Number(multa.unidad_id),
-        monto: Number(multa.monto),
+        monto: m,
         motivo: multa.motivo.trim(),
       });
       setMulta({ unidad_id: "", monto: "", motivo: "" });
       setMsg({ ok: true, t: `Multa aplicada (${clp(r.monto)}): ${r.concepto}.` });
       onChange();
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
-    setBusy(false);
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
 
   const registrarFondo = async (e) => {
-    e.preventDefault(); setMsg(null); setBusy(true);
+    e.preventDefault();
+    if (busy) return;
+    const m = Number(movFondo.monto);
+    if (!Number.isFinite(m) || m <= 0 || m > 999_999_999 || !movFondo.concepto.trim()) {
+      setMsg({ ok: false, t: "Indica un monto válido y el concepto del movimiento." });
+      return;
+    }
+    setMsg(null); setBusy(true);
     try {
       await api.operar("POST", "/finanzas/fondo-reserva", {
         tipo: movFondo.tipo,
-        monto: Number(movFondo.monto),
-        concepto: movFondo.concepto.trim() || "Movimiento fondo de reserva",
+        monto: m,
+        concepto: movFondo.concepto.trim(),
       });
       setMovFondo({ tipo: "ingreso", monto: "", concepto: "" });
       setMsg({ ok: true, t: "Movimiento del fondo de reserva registrado." });
       await cargarFondo();
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
-    setBusy(false);
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -329,7 +355,7 @@ function MultasYFondo({ api, unidades, onChange }) {
               <option value="">Elegir…</option>{orden.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
             </select>
           </Campo>
-          <Campo id="mf-monto" label="Monto multa (CLP)"><input id="mf-monto" type="number" min="1" step="1" value={multa.monto} onChange={(e) => setMulta({ ...multa, monto: e.target.value })} required /></Campo>
+          <Campo id="mf-monto" label="Monto multa (CLP)"><input id="mf-monto" type="number" min="1" max="999999999" step="1" value={multa.monto} onChange={(e) => setMulta({ ...multa, monto: e.target.value })} required /></Campo>
           <Campo id="mf-motivo" label="Motivo de multa"><input id="mf-motivo" value={multa.motivo} onChange={(e) => setMulta({ ...multa, motivo: e.target.value })} maxLength={180} required /></Campo>
         </div>
         <div className="acciones"><button className="btn" disabled={busy}>Aplicar multa</button></div>
@@ -346,7 +372,7 @@ function MultasYFondo({ api, unidades, onChange }) {
                 <option value="egreso">Uso (egreso)</option>
               </select>
             </Campo>
-            <Campo id="fr-monto" label="Monto fondo (CLP)"><input id="fr-monto" type="number" min="1" step="1" value={movFondo.monto} onChange={(e) => setMovFondo({ ...movFondo, monto: e.target.value })} required /></Campo>
+            <Campo id="fr-monto" label="Monto fondo (CLP)"><input id="fr-monto" type="number" min="1" max="999999999" step="1" value={movFondo.monto} onChange={(e) => setMovFondo({ ...movFondo, monto: e.target.value })} required /></Campo>
             <Campo id="fr-concepto" label="Concepto fondo"><input id="fr-concepto" value={movFondo.concepto} onChange={(e) => setMovFondo({ ...movFondo, concepto: e.target.value })} maxLength={180} required /></Campo>
           </div>
           <div className="acciones"><button className="btn sec" disabled={busy}>Registrar en fondo</button></div>
@@ -368,25 +394,27 @@ export default function Finanzas({ api, data, onChange }) {
   const [sec, setSec] = useState("gastos");
   const [periodos, setPeriodos] = useState([]);
   const [errCarga, setErrCarga] = useState("");
-  const cargar = async () => { try { setPeriodos(await api.periodosGastos()); setErrCarga(""); } catch (e) { setErrCarga(mensajeError(e.detail ?? e.message)); } };
+  const [refrescoMora, setRefrescoMora] = useState(0);
+  const cargar = async () => { try { setPeriodos(await api.periodosGastos()); setErrCarga(""); } catch (e) { setErrCarga(mensajeError(e)); } };
+  const refrescar = () => { setRefrescoMora((r) => r + 1); onChange(); };
   useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="finanzas-vista">
       <header className="vista-cab">
         <h2>Finanzas</h2>
         <p>Genere los gastos comunes del mes, concilie pagos con la cartola y avise a los residentes.</p>
-        {api.descargar && <button type="button" className="btn sec" onClick={() => api.descargar("/finanzas/resumen.pdf", "resumen-finanzas.pdf").catch((e) => setErrCarga(mensajeError(e.detail ?? e.message)))}>Descargar resumen financiero PDF</button>}
+        {api.descargar && <button type="button" className="btn sec" onClick={() => api.descargar("/finanzas/resumen.pdf", "resumen-finanzas.pdf").catch((e) => setErrCarga(mensajeError(e)))}>Descargar resumen financiero PDF</button>}
       </header>
       <div className="subtabs" role="tablist" aria-label="Secciones de finanzas">
         {SECCIONES.map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "tab on" : "tab"} onClick={() => setSec(k)}>{t}</button>)}
       </div>
       {errCarga && <p role="alert" className="aviso err">{errCarga}</p>}
-      {sec === "gastos" && (<><GenerarGastos api={api} unidades={data.unidades.length} onGenerado={() => { cargar(); onChange(); }} /><Periodos periodos={periodos} api={api} /></>)}
-      {sec === "cartola" && <Cartola api={api} onListo={onChange} />}
+      {sec === "gastos" && (<><GenerarGastos api={api} unidades={data.unidades.length} onGenerado={() => { cargar(); refrescar(); }} /><Periodos periodos={periodos} api={api} /></>)}
+      {sec === "cartola" && <Cartola api={api} onListo={refrescar} />}
       {sec === "circular" && <Circular api={api} />}
       {sec === "medidores" && <Medidores api={api} unidades={data.unidades} />}
-      {sec === "mora" && (<div className="seccion-vista"><Resumen api={api} refresco={0} /><Morosidad api={api} onChange={onChange} /></div>)}
-      {sec === "extras" && <MultasYFondo api={api} unidades={data.unidades} onChange={onChange} />}
+      {sec === "mora" && (<div className="seccion-vista"><Resumen api={api} refresco={refrescoMora} /><Morosidad api={api} onChange={refrescar} /></div>)}
+      {sec === "extras" && <MultasYFondo api={api} unidades={data.unidades} onChange={refrescar} />}
     </div>
   );
 }

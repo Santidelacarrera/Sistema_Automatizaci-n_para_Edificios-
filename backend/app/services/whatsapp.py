@@ -26,28 +26,48 @@ def normalizar_telefono(jid: str) -> str:
 
 def parse_evolution(payload: dict) -> tuple[str, str] | None:
     """Devuelve (telefono, texto) de un evento messages.upsert; None si no aplica."""
-    if str(payload.get("event", "")).lower().replace("_", ".") != "messages.upsert":
+    try:
+        if not isinstance(payload, dict):
+            return None
+        if str(payload.get("event", "")).lower().replace("_", ".") != "messages.upsert":
+            return None
+        data = payload.get("data") or {}
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if not isinstance(data, dict):
+            return None
+        key = data.get("key") or {}
+        if not isinstance(key, dict) or key.get("fromMe"):
+            return None
+        msg = data.get("message") or {}
+        if not isinstance(msg, dict):
+            return None
+        ext = msg.get("extendedTextMessage") or {}
+        texto = msg.get("conversation") or (ext.get("text") if isinstance(ext, dict) else "") or ""
+        jid = key.get("remoteJid", "")
+        if not isinstance(texto, str) or not isinstance(jid, str) or not texto.strip() or "@g.us" in jid:
+            return None
+        return normalizar_telefono(jid), texto.strip()
+    except (AttributeError, TypeError):
         return None
-    data = payload.get("data") or {}
-    if isinstance(data, list):
-        data = data[0] if data else {}
-    key = data.get("key") or {}
-    if key.get("fromMe"):
-        return None
-    msg = data.get("message") or {}
-    texto = msg.get("conversation") or (msg.get("extendedTextMessage") or {}).get("text") or ""
-    jid = key.get("remoteJid", "")
-    if not texto or "@g.us" in jid:  # ignora grupos y mensajes sin texto
-        return None
-    return normalizar_telefono(jid), texto.strip()
 
 
 def id_mensaje(payload: dict) -> str:
     """Id único del mensaje de Evolution (para no procesarlo dos veces); vacío si no viene."""
-    data = payload.get("data") or {}
-    if isinstance(data, list):
-        data = data[0] if data else {}
-    return str((data.get("key") or {}).get("id") or "")[:120]
+    try:
+        if not isinstance(payload, dict):
+            return ""
+        data = payload.get("data") or {}
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if not isinstance(data, dict):
+            return ""
+        key = data.get("key") or {}
+        if not isinstance(key, dict):
+            return ""
+        return str(key.get("id") or "")[:120]
+    except (AttributeError, TypeError):
+        return ""
 
 
 def clasificar_keywords(texto: str) -> str:

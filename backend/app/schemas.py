@@ -17,9 +17,9 @@ class LoginIn(BaseModel):
 
 
 class ValidarAccesoIn(BaseModel):
-    edificio_id: str
+    edificio_id: str = Field(min_length=1, max_length=40)
     token_acceso: str = Field(min_length=1, max_length=80)
-    punto: str = "peatonal"
+    punto: str = Field("peatonal", min_length=1, max_length=40)
     tipo: Literal["sticker", "patente"] | None = None  # None = comportamiento anterior
     confianza: float | None = Field(None, ge=0, le=1)  # sólo patentes (LPR)
     direccion: Literal["entrada", "salida"] | None = None  # sólo con anti-passback
@@ -29,7 +29,7 @@ class UnidadIn(BaseModel):
     numero: str = Field(min_length=1, max_length=20)
     coeficiente: float = Field(gt=0, le=1)
     codigo_cobro: str = Field(min_length=1, max_length=30)
-    estacionamientos: int = Field(0, ge=0)
+    estacionamientos: int = Field(0, ge=0, le=100)
 
 
 class ResidenteIn(BaseModel):
@@ -38,7 +38,7 @@ class ResidenteIn(BaseModel):
     rut: str
     email: str = ""
     telefono: str = ""
-    password: str | None = Field(None, min_length=8)
+    password: str | None = Field(None, min_length=8, max_length=1024)
     rol: Rol = Rol.residente
 
 
@@ -60,9 +60,17 @@ class VisitaIn(BaseModel):
     nombre_visita: str = Field(min_length=1, max_length=120)
     desde: datetime
     hasta: datetime
-    patente: str = ""
+    patente: str = Field("", max_length=12)
     usa_estacionamiento: bool = True
     usos_max: int = Field(2, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def fechas_locales(self):
+        if self.desde.tzinfo or self.hasta.tzinfo:
+            raise ValueError("Use hora local del edificio sin desplazamiento UTC")
+        if self.hasta <= self.desde:
+            raise ValueError("Rango horario inválido")
+        return self
 
 
 class ReservaEspacioIn(BaseModel):
@@ -106,7 +114,7 @@ class ResidentePatch(BaseModel):
     telefono: str | None = None
     rol: Rol | None = None
     activo: bool | None = None
-    password: str | None = Field(None, min_length=8)
+    password: str | None = Field(None, min_length=8, max_length=1024)
 
 
 class TagPatch(BaseModel):
@@ -151,21 +159,21 @@ class AjustesAccesoIn(BaseModel):
 
 
 class CircularIn(BaseModel):
-    asunto: str
-    cuerpo_html: str
+    asunto: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
+    cuerpo_html: str = Field(min_length=1, max_length=50000)
 
 
 class LecturaIn(BaseModel):
     unidad_id: int
-    periodo: str
-    servicio: str = "agua"
-    consumo: float = Field(ge=0)
+    periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    servicio: str = Field("agua", min_length=1, max_length=20)
+    consumo: float = Field(ge=0, le=99999999999)
 
 
 class VehiculoIn(BaseModel):
     unidad_id: int
-    patente: str
-    descripcion: str = ""
+    patente: str = Field(min_length=1, max_length=20)
+    descripcion: str = Field("", max_length=80)
     tag_id: int | None = None
 
 
@@ -178,9 +186,9 @@ class PagoIn(BaseModel):
 
 
 class RecordatorioIn(BaseModel):
-    unidad_ids: list[int] | None = None  # None = todas las unidades con deuda
-    canales: list[str] = ["whatsapp", "email"]
-    mensaje_extra: str = ""
+    unidad_ids: list[int] | None = Field(None, max_length=2000)  # None = todas las unidades con deuda
+    canales: list[Literal["whatsapp", "email"]] = Field(default=["whatsapp", "email"], min_length=1, max_length=2)
+    mensaje_extra: str = Field("", max_length=500)
 
 
 class ComunicadoIn(BaseModel):
@@ -190,6 +198,12 @@ class ComunicadoIn(BaseModel):
     fijado: bool = False
     vigente_hasta: datetime | None = None
 
+    @model_validator(mode="after")
+    def vigencia_local(self):
+        if self.vigente_hasta and self.vigente_hasta.tzinfo:
+            raise ValueError("Use hora local del edificio sin desplazamiento UTC")
+        return self
+
 
 class ComunicadoPatch(BaseModel):
     titulo: str | None = Field(None, min_length=3, max_length=160)
@@ -197,6 +211,12 @@ class ComunicadoPatch(BaseModel):
     categoria: Literal["aviso", "mantencion", "asamblea", "urgente"] | None = None
     fijado: bool | None = None
     vigente_hasta: datetime | None = None
+
+    @model_validator(mode="after")
+    def vigencia_local(self):
+        if self.vigente_hasta and self.vigente_hasta.tzinfo:
+            raise ValueError("Use hora local del edificio sin desplazamiento UTC")
+        return self
 
 
 class EncomiendaIn(BaseModel):
@@ -212,7 +232,7 @@ class EntregaIn(BaseModel):
 
 class AvisoPagoIn(BaseModel):
     unidad_id: int | None = None
-    monto: float = Field(gt=0)
+    monto: float = Field(gt=0, le=999999999999)
     banco: str = Field(min_length=2, max_length=60)
     nro_operacion: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9\-]+$")
     fecha_transferencia: date
@@ -229,6 +249,6 @@ class InteresesIn(BaseModel):
 
 
 class EspacioPatch(BaseModel):
-    tarifa: float | None = Field(None, ge=0)
-    garantia: float | None = Field(None, ge=0)
+    tarifa: float | None = Field(None, ge=0, le=9999999999)
+    garantia: float | None = Field(None, ge=0, le=9999999999)
     aforo: int | None = Field(None, ge=0, le=1000)

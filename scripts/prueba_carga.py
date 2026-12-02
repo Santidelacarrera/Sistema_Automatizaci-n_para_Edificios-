@@ -18,6 +18,9 @@ import httpx
 
 
 async def main(a) -> int:
+    if a.peticiones <= 0 or a.concurrencia <= 0:
+        print("FALLÓ: --peticiones y --concurrencia deben ser > 0")
+        return 1
     conocidas = [p.strip().upper() for p in a.patentes.split(",") if p.strip()]
     letras = string.ascii_uppercase
     lat, estados = [], {}

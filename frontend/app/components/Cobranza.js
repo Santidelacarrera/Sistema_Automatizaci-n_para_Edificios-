@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { clp } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 
 const CANAL = { whatsapp: "WhatsApp", email: "Correo" };
 
@@ -37,13 +38,14 @@ export default function Cobranza({ cob, api, onChange }) {
     return n;
   });
   const enviar = async () => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       const r = await api.recordatorios({ unidad_ids: sel.size ? [...sel] : null, canales: Object.keys(canales).filter((c) => canales[c]), mensaje_extra: extra });
       setMsg(resumenEnvio(r));
       await onChange();
-    } catch (e) { setMsg({ ok: false, t: e.message, lineas: [] }); }
-    setBusy(false);
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e), lineas: [] }); }
+    finally { setBusy(false); }
   };
   return (
     <div className="cobranza-vista">

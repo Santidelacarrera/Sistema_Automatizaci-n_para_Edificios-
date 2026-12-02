@@ -117,7 +117,7 @@ class _SMTPFalso:
     def has_extn(self, _):
         return True
 
-    def starttls(self):
+    def starttls(self, context=None):
         pass
 
     def login(self, user, clave):

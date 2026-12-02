@@ -16,8 +16,35 @@ _RE_ENCABEZADO = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _RE_SECCION_NUM = re.compile(r"^(?:ART[IÍ]CULO|SECCI[ÓO]N|CAP[IÍ]TULO)\s+[0-9A-Z]+[:.\-\s]+(.+)$", re.IGNORECASE)
 
 
+def _dividir_tabla(contenido: str, max_chars: int) -> list[str]:
+    filas = [f for f in contenido.split("\n") if f.strip()]
+    if len(filas) <= 2:
+        return [contenido[:max_chars]] if len(contenido) > max_chars else [contenido]
+    cabecera = filas[:2] if ("---" in filas[1] or ":-" in filas[1]) else filas[:1]
+    cuerpo = filas[len(cabecera):]
+    if not cuerpo:
+        return [contenido]
+    prefijo = "\n".join(cabecera)
+    bloques: list[str] = []
+    actual = list(cabecera)
+    largo = len(prefijo)
+    for fila in cuerpo:
+        if len(actual) > len(cabecera) and largo + 1 + len(fila) > max_chars:
+            bloques.append("\n".join(actual))
+            actual = list(cabecera) + [fila]
+            largo = len(prefijo) + 1 + len(fila)
+        else:
+            actual.append(fila)
+            largo += 1 + len(fila)
+    if len(actual) > len(cabecera):
+        bloques.append("\n".join(actual))
+    return bloques or [contenido]
+
+
 def chunkear_documento(texto: str, titulo: str = "", max_chars: int = 750, overlap_chars: int = 120) -> list[ChunkEstructural]:
     """Divide texto estructurado preservando secciones completas, tablas y listas sin cortar a mitad."""
+    max_chars = max(120, max_chars)
+    overlap_chars = min(max(0, overlap_chars), max(0, max_chars - 1))
     lineas = (texto or "").replace("\r\n", "\n").split("\n")
     bloques: list[tuple[str, str, str]] = []  # (seccion, tipo_bloque, contenido)
     seccion_actual = titulo.strip() or "General"
@@ -62,7 +89,18 @@ def chunkear_documento(texto: str, titulo: str = "", max_chars: int = 750, overl
     chunks: list[ChunkEstructural] = []
     orden = 0
     for seccion, tipo, contenido in bloques:
-        if len(contenido) <= max_chars or tipo == "tabla":
+        if tipo == "tabla" and len(contenido) > max_chars:
+            for trozo in _dividir_tabla(contenido, max_chars):
+                chunks.append(ChunkEstructural(
+                    orden=orden,
+                    seccion=seccion,
+                    tipo_bloque=tipo,
+                    contenido=f"[{seccion}] {trozo}" if seccion and seccion != "General" else trozo,
+                    metadatos={"seccion": seccion, "tipo_bloque": tipo, "titulo": titulo},
+                ))
+                orden += 1
+            continue
+        if len(contenido) <= max_chars:
             chunks.append(ChunkEstructural(
                 orden=orden,
                 seccion=seccion,
@@ -73,11 +111,12 @@ def chunkear_documento(texto: str, titulo: str = "", max_chars: int = 750, overl
             orden += 1
             continue
         inicio = 0
+        min_avance = max(100, overlap_chars + 1)
         while inicio < len(contenido):
             fin = min(len(contenido), inicio + max_chars)
             if fin < len(contenido):
                 corte = contenido.rfind(" ", inicio, fin)
-                if corte > inicio + 100:
+                if corte >= inicio + min_avance:
                     fin = corte
             trozo = contenido[inicio:fin].strip()
             if trozo:

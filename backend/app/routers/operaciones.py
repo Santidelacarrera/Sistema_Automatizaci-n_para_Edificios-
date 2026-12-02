@@ -1,10 +1,11 @@
 """Mantenimiento, proveedores y notificaciones. Autorización por tenant y recurso."""
 from datetime import date as dt_date, timedelta
+from pathlib import PurePath
 import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -46,12 +47,31 @@ def recurso(db, model, eid, rid):
 
 
 def _int_val(val, nombre: str) -> int:
-    if isinstance(val, bool) or val is None or (isinstance(val, str) and not val.strip()):
+    if isinstance(val, (bool, float)) or val is None or (isinstance(val, str) and not val.strip()):
         raise HTTPException(422, f"{nombre} inválido")
     try:
-        return int(val)
-    except (ValueError, TypeError):
+        n = int(val)
+    except (ValueError, TypeError, OverflowError):
         raise HTTPException(422, f"{nombre} inválido") from None
+    if n < -2_147_483_648 or n > 2_147_483_647:
+        raise HTTPException(422, f"{nombre} fuera de rango")
+    return n
+
+
+def _bool_val(val, nombre: str, default: bool | None = None) -> bool:
+    if val is None:
+        if default is not None:
+            return default
+        raise HTTPException(422, f"{nombre} inválido")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("true", "1", "si", "sí"):
+            return True
+        if v in ("false", "0", "no"):
+            return False
+    raise HTTPException(422, f"{nombre} debe ser booleano")
 
 
 def auditar(db, user, eid, tipo, recurso_id, **datos):
@@ -341,7 +361,7 @@ def listar_personal(edificio_id: str, user: Admin, db: Session = Depends(get_db)
     edificio(db, user, edificio_id)
     return [ficha(t, "id nombre rut cargo turno telefono email activo creado")
             for t in db.scalars(select(TrabajadorEdificio).where(
-                TrabajadorEdificio.edificio_id == edificio_id).order_by(TrabajadorEdificio.nombre))]
+                TrabajadorEdificio.edificio_id == edificio_id).order_by(TrabajadorEdificio.nombre).limit(500))]
 
 
 @router.post("/personal", status_code=201)
@@ -392,13 +412,7 @@ def listar_asistencia_personal(edificio_id: str, user: Admin, db: Session = Depe
 def registrar_asistencia_personal(edificio_id: str, body: dict, user: Admin, db: Session = Depends(get_db)):
     from ..operations_models import AsistenciaPersonal, TrabajadorEdificio
     edificio(db, user, edificio_id, True)
-    try:
-        tid_raw = body.get("trabajador_id")
-        if isinstance(tid_raw, bool) or tid_raw is None:
-            raise ValueError
-        tid = int(tid_raw)
-    except (ValueError, TypeError):
-        raise HTTPException(422, "trabajador_id inválido") from None
+    tid = _int_val(body.get("trabajador_id"), "trabajador_id")
     recurso(db, TrabajadorEdificio, edificio_id, tid)
     tipo = str(body.get("tipo") or "asistencia")
     if tipo not in ("asistencia", "turno_extra", "permiso", "licencia", "inasistencia"):
@@ -463,12 +477,7 @@ def crear_registro_comunidad(edificio_id: str, body: dict, user: User, db: Sessi
         yo = db.get(Residente, user.residente_id)
         uid = yo.unidad_id
     elif uid is not None and uid != "":
-        try:
-            if isinstance(uid, bool):
-                raise ValueError
-            uid = int(uid)
-        except (ValueError, TypeError):
-            raise HTTPException(422, "unidad_id inválido") from None
+        uid = _int_val(uid, "unidad_id")
         recurso(db, Unidad, edificio_id, uid)
     else:
         uid = None
@@ -512,7 +521,7 @@ def listar_visitas_recurrentes(edificio_id: str, user: User, db: Session = Depen
         yo = db.get(Residente, user.residente_id)
         q = q.where(VisitaRecurrente.unidad_id == yo.unidad_id)
     return [ficha(v, "id unidad_id nombre_visita patente dias_semana hora_desde hora_hasta vigente_hasta activa creado")
-            for v in db.scalars(q.order_by(VisitaRecurrente.id.desc()))]
+            for v in db.scalars(q.order_by(VisitaRecurrente.id.desc()).limit(500))]
 
 
 @router.post("/visitas-recurrentes", status_code=201)
@@ -528,10 +537,7 @@ def crear_visita_recurrente(edificio_id: str, body: dict, user: User, db: Sessio
         uid = yo.unidad_id
     elif uid is None or isinstance(uid, bool):
         raise HTTPException(422, "unidad_id requerido")
-    try:
-        uid_int = int(uid)
-    except (ValueError, TypeError):
-        raise HTTPException(422, "unidad_id inválido") from None
+    uid_int = _int_val(uid, "unidad_id")
     recurso(db, Unidad, edificio_id, uid_int)
     nombre = str(body.get("nombre_visita") or "").strip()
     if len(nombre) < 2:
@@ -541,12 +547,12 @@ def crear_visita_recurrente(edificio_id: str, body: dict, user: User, db: Sessio
         if isinstance(raw_dias, str):
             dias_iter = [int(x.strip()) for x in raw_dias.split(",") if x.strip()]
         elif isinstance(raw_dias, list):
-            dias_iter = [int(x) for x in raw_dias if not isinstance(x, bool)]
-            if len(dias_iter) != len(raw_dias):
+            if len(raw_dias) > 14 or any(isinstance(x, (bool, float)) for x in raw_dias):
                 raise ValueError
+            dias_iter = [int(x) for x in raw_dias]
         else:
             raise ValueError
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         raise HTTPException(422, "dias_semana inválido (use valores 0 a 6)") from None
     dias = sorted({d for d in dias_iter if 0 <= d <= 6})
     if not dias or len(dias) != len(set(dias_iter)):
@@ -621,11 +627,11 @@ def _verificar_acceso_adjunto(db: Session, edificio_id: str, entidad: str, entid
     if entidad in ("porteria_visita", "porteria_encomienda"):
         if escritura and user.rol == Rol.residente:
             raise HTTPException(403, "Solo conserjería o administración puede adjuntar fotografías de portería")
+        modelo = Visita if entidad == "porteria_visita" else Encomienda
+        reg = recurso(db, modelo, edificio_id, entidad_id)
         if user.rol == Rol.residente:
             yo = db.get(Residente, user.residente_id)
-            modelo = Visita if entidad == "porteria_visita" else Encomienda
-            reg = db.scalar(select(modelo).where(modelo.id == entidad_id, modelo.edificio_id == edificio_id))
-            if not yo or not reg or reg.unidad_id != yo.unidad_id:
+            if not yo or reg.unidad_id != yo.unidad_id:
                 raise HTTPException(403, "No tiene acceso a adjuntos de otra unidad")
 
 
@@ -636,14 +642,28 @@ def listar_adjuntos(edificio_id: str, entidad: str, entidad_id: int, user: User,
     if entidad not in ("incidencia", "porteria_visita", "porteria_encomienda"):
         raise HTTPException(422, "Entidad inválida")
     _verificar_acceso_adjunto(db, edificio_id, entidad, entidad_id, user, escritura=False)
-    rows = db.scalars(select(AdjuntoOperacion).where(
-        AdjuntoOperacion.edificio_id == edificio_id,
-        AdjuntoOperacion.entidad == entidad,
-        AdjuntoOperacion.entidad_id == entidad_id,
-    ).order_by(AdjuntoOperacion.id.desc())).all()
-    return [{"id": a.id, "entidad": a.entidad, "entidad_id": a.entidad_id, "nombre_archivo": a.nombre_archivo,
-             "mime_type": a.mime_type, "tamano_bytes": len(a.contenido_b64 or ""), "autorizado_por": a.autorizado_por,
-             "creado": a.creado.isoformat() if a.creado else None} for a in rows]
+    rows = db.execute(
+        select(
+            AdjuntoOperacion.id,
+            AdjuntoOperacion.entidad,
+            AdjuntoOperacion.entidad_id,
+            AdjuntoOperacion.nombre_archivo,
+            AdjuntoOperacion.mime_type,
+            func.length(AdjuntoOperacion.contenido_b64),
+            AdjuntoOperacion.autorizado_por,
+            AdjuntoOperacion.creado,
+        ).where(
+            AdjuntoOperacion.edificio_id == edificio_id,
+            AdjuntoOperacion.entidad == entidad,
+            AdjuntoOperacion.entidad_id == entidad_id,
+        ).order_by(AdjuntoOperacion.id.desc()).limit(100)
+    ).all()
+    return [
+        {"id": aid, "entidad": ent, "entidad_id": eid, "nombre_archivo": nombre,
+         "mime_type": mime, "tamano_bytes": int(tam or 0), "autorizado_por": auth_por,
+         "creado": creado.isoformat() if creado else None}
+        for aid, ent, eid, nombre, mime, tam, auth_por, creado in rows
+    ]
 
 
 @router.post("/adjuntos/{entidad}/{entidad_id}", status_code=201)
@@ -655,12 +675,14 @@ def subir_adjunto(edificio_id: str, entidad: str, entidad_id: int, body: dict, u
         raise HTTPException(422, "Entidad inválida")
     _verificar_acceso_adjunto(db, edificio_id, entidad, entidad_id, user, escritura=True)
     if entidad in ("porteria_visita", "porteria_encomienda"):
-        if not body.get("autorizacion_residente", False):
+        if not _bool_val(body.get("autorizacion_residente", False), "autorizacion_residente", False):
             raise HTTPException(422, "Se requiere autorización explícita para almacenar fotografías en portería")
     mime = str(body.get("mime_type") or "").strip().lower()
     if mime not in ("image/png", "image/jpeg", "application/pdf"):
         raise HTTPException(422, "Tipo de archivo no permitido (use image/png, image/jpeg o application/pdf)")
     contenido_b64 = str(body.get("contenido_base64") or "").strip()
+    if not contenido_b64 or len(contenido_b64) > 2_800_000:
+        raise HTTPException(422, "El adjunto debe medir entre 1 byte y 2 MiB")
     try:
         raw = base64.b64decode(contenido_b64, validate=True)
     except Exception:
@@ -669,7 +691,8 @@ def subir_adjunto(edificio_id: str, entidad: str, entidad_id: int, body: dict, u
         raise HTTPException(422, "El adjunto debe medir entre 1 byte y 2 MiB")
     if not _magic_valido_mime(mime, raw):
         raise HTTPException(422, "El contenido del archivo no coincide con el tipo declarado")
-    nombre = str(body.get("nombre_archivo") or "adjunto")[:140]
+    nombre_base = PurePath(str(body.get("nombre_archivo") or "adjunto")).name
+    nombre = re.sub(r"[^A-Za-z0-9_.-]+", "_", nombre_base)[:140] or "adjunto"
     adj = AdjuntoOperacion(
         edificio_id=edificio_id,
         entidad=entidad,
@@ -692,8 +715,8 @@ def suscribir_push(edificio_id: str, body: dict, user: User, db: Session = Depen
     from ..operations_models import SuscripcionPush
     edificio(db, user, edificio_id, True)
     endpoint = str(body.get("endpoint") or body.get("token") or "").strip()
-    if len(endpoint) < 10:
-        raise HTTPException(422, "Endpoint o token de suscripción inválido")
+    if len(endpoint) < 10 or len(endpoint) > 500:
+        raise HTTPException(422, "Endpoint o token de suscripción inválido (10 a 500 caracteres)")
     p256dh = str(body.get("p256dh") or "").strip()[:200]
     auth = str(body.get("auth") or "").strip()[:100]
     existente = db.scalar(select(SuscripcionPush).where(
@@ -705,6 +728,11 @@ def suscribir_push(edificio_id: str, body: dict, user: User, db: Session = Depen
         existente.auth = auth
         db.commit()
         return {"id": existente.id, "endpoint": existente.endpoint, "activo": True}
+    total_subs = db.scalar(select(func.count(SuscripcionPush.id)).where(
+        SuscripcionPush.residente_id == user.residente_id,
+    )) or 0
+    if total_subs >= 20:
+        raise HTTPException(409, "Alcanzó el máximo de 20 suscripciones push por residente")
     s = SuscripcionPush(edificio_id=edificio_id, residente_id=user.residente_id, endpoint=endpoint, p256dh=p256dh, auth=auth)
     db.add(s)
     db.commit()
@@ -715,7 +743,7 @@ def suscribir_push(edificio_id: str, body: dict, user: User, db: Session = Depen
 def enviar_notificacion_externa(edificio_id: str, body: dict, user: Admin, db: Session = Depends(get_db)):
     from ..operations_models import SuscripcionPush
     from ..services.push_sms import enviar_push, enviar_sms
-    edificio(db, user, edificio_id, True)
+    edificio(db, user, edificio_id, False)
     canal = str(body.get("canal") or "push").strip().lower()
     titulo = str(body.get("titulo") or "").strip()
     mensaje = str(body.get("mensaje") or "").strip()
@@ -733,16 +761,20 @@ def enviar_notificacion_externa(edificio_id: str, body: dict, user: Admin, db: S
         q = select(SuscripcionPush).where(SuscripcionPush.edificio_id == edificio_id)
         if rid is not None:
             q = q.where(SuscripcionPush.residente_id == rid)
-        tokens = [s.endpoint for s in db.scalars(q).all()]
+        tokens = [s.endpoint for s in db.scalars(q.order_by(SuscripcionPush.id.desc()).limit(500)).all()]
         resultados = [
             r.a_dict()
             for r in (enviar_push(t, titulo or "Notificación de edificio", mensaje) for t in tokens)
         ]
         return {"canal": "push", "destinatarios": len(tokens), "resultados": resultados}
-    telefono = str(body.get("telefono") or "").strip()
-    if not telefono and res_obj is not None:
-        telefono = res_obj.telefono or ""
-    if not telefono:
+    telefono_raw = str(body.get("telefono") or "").strip()
+    if telefono_raw:
+        if not telefono_valido(telefono_raw):
+            raise HTTPException(422, "Teléfono inválido")
+        telefono = telefono_normalizar(telefono_raw)
+    elif res_obj is not None and res_obj.telefono:
+        telefono = res_obj.telefono
+    else:
         raise HTTPException(422, "Teléfono o residente_id con teléfono requerido para SMS")
     return enviar_sms(telefono, mensaje).a_dict()
 
@@ -757,7 +789,7 @@ def padron_copropietarios(edificio_id: str, user: Admin, db: Session = Depends(g
         RegistroComunidad.edificio_id == edificio_id,
         RegistroComunidad.categoria == "copropietario",
         RegistroComunidad.activo.is_(True),
-    ).order_by(RegistroComunidad.id.asc())).all()
+    ).order_by(RegistroComunidad.id.asc()).limit(1000)).all()
     padron = []
     for r in registros:
         u = unidades.get(r.unidad_id) if r.unidad_id else None
@@ -793,17 +825,27 @@ def aprobar_presupuesto_asamblea(edificio_id: str, presupuesto_id: int, body: di
 def listar_encuestas(edificio_id: str, user: User, db: Session = Depends(get_db)):
     from ..operations_models import EncuestaComunidad, RespuestaEncuesta
     edificio(db, user, edificio_id)
-    encuestas = db.scalars(select(EncuestaComunidad).where(EncuestaComunidad.edificio_id == edificio_id).order_by(EncuestaComunidad.id.desc())).all()
-    salida = []
-    for e in encuestas:
-        resps = db.scalars(select(RespuestaEncuesta).where(RespuestaEncuesta.encuesta_id == e.id)).all()
-        promedio = round(sum(r.puntaje for r in resps) / len(resps), 2) if resps else 0.0
-        salida.append({
+    rows = db.execute(
+        select(
+            EncuestaComunidad,
+            func.count(RespuestaEncuesta.id),
+            func.avg(RespuestaEncuesta.puntaje),
+        )
+        .outerjoin(RespuestaEncuesta, RespuestaEncuesta.encuesta_id == EncuestaComunidad.id)
+        .where(EncuestaComunidad.edificio_id == edificio_id)
+        .group_by(EncuestaComunidad.id)
+        .order_by(EncuestaComunidad.id.desc())
+        .limit(200)
+    ).all()
+    return [
+        {
             "id": e.id, "titulo": e.titulo, "pregunta": e.pregunta, "activa": e.activa,
-            "total_respuestas": len(resps), "indice_satisfaccion": promedio,
+            "total_respuestas": int(cnt or 0),
+            "indice_satisfaccion": round(float(avg), 2) if cnt and avg is not None else 0.0,
             "creado": e.creado.isoformat() if e.creado else None,
-        })
-    return salida
+        }
+        for e, cnt, avg in rows
+    ]
 
 
 @router.post("/encuestas", status_code=201)
@@ -812,9 +854,9 @@ def crear_encuesta(edificio_id: str, body: dict, user: Admin, db: Session = Depe
     edificio(db, user, edificio_id, True)
     titulo = str(body.get("titulo") or "").strip()
     pregunta = str(body.get("pregunta") or "").strip()
-    if len(titulo) < 3 or len(pregunta) < 5:
-        raise HTTPException(422, "Título y pregunta requeridos")
-    e = EncuestaComunidad(edificio_id=edificio_id, titulo=titulo[:160], pregunta=pregunta[:500])
+    if len(titulo) < 3 or len(pregunta) < 5 or len(pregunta) > 400:
+        raise HTTPException(422, "Título (>=3) y pregunta (5 a 400 caracteres) requeridos")
+    e = EncuestaComunidad(edificio_id=edificio_id, titulo=titulo[:160], pregunta=pregunta[:400])
     db.add(e)
     db.commit()
     return {"id": e.id, "titulo": e.titulo, "pregunta": e.pregunta, "activa": e.activa}
@@ -914,8 +956,8 @@ def registrar_salida_porteria(edificio_id: str, registro_id: int, user: Staff, d
 def kpis_proveedores(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     """Indicadores de desempeño, evaluación y gasto por proveedor (22.08)."""
     edificio(db, user, edificio_id)
-    provs = db.scalars(select(Proveedor).where(Proveedor.edificio_id == edificio_id).order_by(Proveedor.nombre)).all()
-    ordenes = db.scalars(select(OrdenTrabajo).where(OrdenTrabajo.edificio_id == edificio_id)).all()
+    provs = db.scalars(select(Proveedor).where(Proveedor.edificio_id == edificio_id).order_by(Proveedor.nombre).limit(500)).all()
+    ordenes = db.scalars(select(OrdenTrabajo).where(OrdenTrabajo.edificio_id == edificio_id).limit(2000)).all()
     salida = []
     for p in provs:
         rel = [o for o in ordenes if o.proveedor_id == p.id]
@@ -970,12 +1012,14 @@ def crear_cotizacion(edificio_id: str, body: dict, user: Admin, db: Session = De
         raise HTTPException(422, "El monto de cotización debe ser mayor a 0")
     plazo_raw = body.get("plazo_dias")
     plazo = 7 if plazo_raw is None or plazo_raw == "" else _int_val(plazo_raw, "plazo_dias")
+    if plazo < 1 or plazo > 3650:
+        raise HTTPException(422, "El plazo en días debe estar entre 1 y 3650")
     c = CotizacionProveedor(
         edificio_id=edificio_id,
         incidencia_id=inc_id,
         proveedor_id=prov_id,
         monto=monto.quantize(Decimal("0.01")),
-        plazo_dias=max(1, plazo),
+        plazo_dias=plazo,
         detalle=str(body.get("detalle") or "")[:400],
     )
     db.add(c)
@@ -1011,7 +1055,7 @@ def listar_reglamentos(edificio_id: str, user: User, db: Session = Depends(get_d
     q = select(ReglamentoInterno).where(ReglamentoInterno.edificio_id == edificio_id)
     if user.rol not in (Rol.admin, Rol.superadmin):
         q = q.where(ReglamentoInterno.vigente.is_(True))
-    rows = db.scalars(q.order_by(ReglamentoInterno.id.desc())).all()
+    rows = db.scalars(q.order_by(ReglamentoInterno.id.desc()).limit(200)).all()
     return [ficha(r, "id titulo version contenido vigente creado_por creado") for r in rows]
 
 
@@ -1024,12 +1068,14 @@ def crear_reglamento(edificio_id: str, body: dict, user: Admin, db: Session = De
     contenido = str(body.get("contenido") or "").strip()
     if len(titulo) < 3 or len(contenido) < 10:
         raise HTTPException(422, "Título y contenido del reglamento son obligatorios")
+    if len(contenido) > 50000:
+        raise HTTPException(422, "Contenido del reglamento demasiado extenso (máx. 50.000 caracteres)")
     r = ReglamentoInterno(
         edificio_id=edificio_id,
         titulo=titulo[:160],
         version=str(body.get("version") or "1.0")[:20],
         contenido=contenido,
-        vigente=bool(body.get("vigente", True)),
+        vigente=_bool_val(body.get("vigente", True), "vigente", True),
         creado_por=user.residente_id,
     )
     db.add(r)
@@ -1045,11 +1091,15 @@ def actualizar_reglamento(edificio_id: str, reglamento_id: int, body: dict, user
     from ..operations_models import ReglamentoInterno
     edificio(db, user, edificio_id, True)
     r = recurso(db, ReglamentoInterno, edificio_id, reglamento_id)
-    for k in ("titulo", "version", "contenido"):
-        if k in body and body[k]:
-            setattr(r, k, str(body[k]).strip())
+    limites = {"titulo": 160, "version": 20, "contenido": 50000}
+    for k, largo in limites.items():
+        if k in body and body[k] is not None:
+            val = str(body[k]).strip()
+            if not val:
+                raise HTTPException(422, f"{k} no puede quedar vacío")
+            setattr(r, k, val[:largo])
     if "vigente" in body:
-        r.vigente = bool(body["vigente"])
+        r.vigente = _bool_val(body["vigente"], "vigente")
     auditar(db, user, edificio_id, "reglamento.actualizado", r.id, vigente=r.vigente)
     db.commit()
     return ficha(r, "id titulo version contenido vigente creado_por creado")

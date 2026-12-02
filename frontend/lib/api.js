@@ -11,26 +11,29 @@ export const session = {
   clear() { try { sessionStorage.removeItem("sess"); } catch {} },
 };
 
-async function http(sess, method, path, body) {
+async function fetchTimeout(url, opts = {}, timeoutMs = 30000) {
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const tid = ctrl ? setTimeout(() => ctrl.abort(), 30000) : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    const r = await fetch(BASE + path, {
-      method,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: ctrl?.signal,
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
-    return data;
+    return await fetch(url, { ...opts, signal: ctrl?.signal });
   } finally {
     if (tid) clearTimeout(tid);
   }
 }
 
+async function http(sess, method, path, body) {
+  const r = await fetchTimeout(BASE + path, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
+  return data;
+}
+
 export async function login(edificio_id, email, password, codigo_mfa) {
-  const r = await fetch(BASE + "/auth/login", {
+  const r = await fetchTimeout(BASE + "/auth/login", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ edificio_id, email, password, ...(codigo_mfa ? { codigo_mfa } : {}) }),
   });
@@ -47,7 +50,7 @@ export async function confirmarMfa(token, codigo) {
 }
 
 export async function solicitarRecuperacion(edificio_id, email) {
-  const r = await fetch(BASE + "/auth/recuperar/solicitar", {
+  const r = await fetchTimeout(BASE + "/auth/recuperar/solicitar", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ edificio_id, email }),
   });
@@ -57,7 +60,7 @@ export async function solicitarRecuperacion(edificio_id, email) {
 }
 
 export async function confirmarRecuperacion(token, nueva_password) {
-  const r = await fetch(BASE + "/auth/recuperar/confirmar", {
+  const r = await fetchTimeout(BASE + "/auth/recuperar/confirmar", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, nueva_password }),
   });
@@ -79,11 +82,11 @@ export const operarGlobal = (sess, method, path, body) => http(sess, method, pat
 let demoUnico = null; // el estado de la demo vive mientras dure la sesión, no cada render
 export function client(sess) {
   if (sess.demo) return (demoUnico ??= demoClient());
-  const e = `/edificios/${sess.edificio_id}`;
+  const e = `/edificios/${encodeURIComponent(sess.edificio_id)}`;
   return {
     operar: (metodo, ruta, body) => http(sess, metodo, `${e}${ruta}`, body),
     subirDocumento: async (form, id) => {
-      const r = await fetch(`${BASE}${e}/documentos${id ? `/${id}/versiones` : ""}`, {
+      const r = await fetchTimeout(`${BASE}${e}/documentos${id ? `/${encodeURIComponent(id)}/versiones` : ""}`, {
         method: "POST", headers: { Authorization: `Bearer ${sess.token}` }, body: form,
       });
       const data = await r.json().catch(() => ({}));
@@ -91,7 +94,7 @@ export function client(sess) {
       return data;
     },
     descargar: async (ruta, nombre) => {
-      const r = await fetch(`${BASE}${e}${ruta}`, { headers: { Authorization: `Bearer ${sess.token}` } });
+      const r = await fetchTimeout(`${BASE}${e}${ruta}`, { headers: { Authorization: `Bearer ${sess.token}` } });
       if (!r.ok) { const d = await r.json().catch(() => ({})); throw new ApiError(r.status, d.detail ?? "No se pudo descargar"); }
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement("a"); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
@@ -108,14 +111,14 @@ export function client(sess) {
     // La cartola va como multipart: el navegador fija el borde del formulario, por eso sin Content-Type.
     conciliar: async (archivo) => {
       const fd = new FormData(); fd.append("cartola", archivo);
-      const r = await fetch(`${BASE}${e}/conciliacion`, { method: "POST", headers: { Authorization: `Bearer ${sess.token}` }, body: fd });
+      const r = await fetchTimeout(`${BASE}${e}/conciliacion`, { method: "POST", headers: { Authorization: `Bearer ${sess.token}` }, body: fd });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
       return data;
     },
     // El QR exige sesión: se baja con el token y se muestra como imagen local (nunca en una URL pública).
     qrVisita: async (id) => {
-      const r = await fetch(`${BASE}${e}/visitas/${id}/qr.png`, { headers: { Authorization: `Bearer ${sess.token}` } });
+      const r = await fetchTimeout(`${BASE}${e}/visitas/${id}/qr.png`, { headers: { Authorization: `Bearer ${sess.token}` } });
       if (!r.ok) throw new ApiError(r.status, "No se pudo cargar el QR");
       return URL.createObjectURL(await r.blob());
     },
@@ -279,7 +282,7 @@ function demoClient() {
       if (reservas.some((r) => r.espacio === esp.nombre && r.estado === "confirmada" && new Date(r.desde) < new Date(b.hasta) && new Date(r.hasta) > new Date(b.desde))) fallo("Espacio ya reservado en ese horario", 409);
       const h = (d) => { const x = new Date(d); return x.getHours() * 60 + x.getMinutes(); };
       if (h(b.desde) < 600 || h(b.hasta) > 1320) fallo({ motivos: ["Horario permitido: 10:00–22:00"] });
-      const u = data.unidades.find((x) => x.id === b.unidad_id);
+      const u = data.unidades.find((x) => x.id === b.unidad_id) || fallo("Unidad no existe en este edificio", 404);
       const r = { id: nid(reservas), espacio: esp.nombre, unidad: u.numero, desde: b.desde, hasta: b.hasta, estado: "confirmada" };
       reservas.push(r); return { id: r.id, tarifa: esp.tarifa };
     },
@@ -308,7 +311,8 @@ function demoClient() {
     qrVisita: async () => "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><rect width="160" height="160" fill="#fff"/><rect x="12" y="12" width="44" height="44" fill="#1b2336"/><rect x="104" y="12" width="44" height="44" fill="#1b2336"/><rect x="12" y="104" width="44" height="44" fill="#1b2336"/><rect x="70" y="70" width="20" height="20" fill="#1b2336"/><rect x="104" y="104" width="44" height="12" fill="#1b2336"/></svg>'),
     residentes: async () => residentes.map((r) => ({ ...r, unidad: unidadNum(r.unidad_id) })),
     crearResidente: async (b) => {
-      if (residentes.some((r) => r.rut.replace(/\D/g, "") === b.rut.replace(/\D/g, ""))) fallo("El RUT ya está registrado en este edificio", 409);
+      const normRut = (v) => (v || "").replace(/[.\-\s]/g, "").toUpperCase();
+      if (residentes.some((r) => normRut(r.rut) === normRut(b.rut))) fallo("El RUT ya está registrado en este edificio", 409);
       const r = { id: nid(residentes), ...b, activo: true, rol: b.rol || "residente" };
       residentes.push(r); return { id: r.id };
     },
@@ -334,18 +338,20 @@ function demoClient() {
     ajustesAcceso: async () => ({ ...ajustes }),
     guardarAjustes: async (b) => { ajustes = { ...ajustes, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== null && v !== undefined)) }; return { ...ajustes }; },
     pruebasAlcance: async () => pruebas,
-    anotarPruebaAlcance: async (b) => { pruebas = [{ id: nid(pruebas), creado: new Date().toISOString(), ...b }, ...pruebas]; return { id: pruebas[0].id }; },
+    anotarPruebaAlcance: async (b) => { pruebas = [{ id: nid(pruebas), creado: new Date().toISOString(), ...b, tag: b.tag_uid || "" }, ...pruebas]; return { id: pruebas[0].id }; },
     crearTag: async (b) => {
-      if (!/^[0-9A-F]{8,20}$/.test(b.uid.toUpperCase())) fallo("UID inválido: entre 8 y 20 caracteres hexadecimales (0-9, A-F)");
-      if (tags.some((t) => t.uid === b.uid.toUpperCase())) fallo("UID ya registrado", 409);
-      const t = { id: nid(tags), uid: b.uid.toUpperCase(), tipo: b.tipo, activo: true, unidad_id: b.unidad_id, residente_id: b.residente_id ?? null };
+      const uid = (b.uid || "").toUpperCase();
+      if (b.tipo === "vehicular" && (!/^[0-9A-F]{12,24}$/.test(uid) || uid.length % 2 !== 0)) fallo("Sticker vehicular inválido: 12 a 24 hexadecimales (longitud par)");
+      if (b.tipo !== "vehicular" && !/^[0-9A-F]{8,24}$/.test(uid)) fallo("UID inválido: entre 8 y 24 caracteres hexadecimales (0-9, A-F)");
+      if (tags.some((t) => t.uid === uid)) fallo("UID ya registrado", 409);
+      const t = { id: nid(tags), uid, formato: b.tipo === "vehicular" ? "epc" : "otro", tipo: b.tipo, estado: "activo", unidad_id: b.unidad_id, residente_id: b.residente_id ?? null, patente: "", fecha_alta: new Date().toISOString(), ultima_lectura: null };
       tags.push(t); return { id: t.id };
     },
     editarTag: async (id, b) => {
       const t = tags.find((x) => x.id === id); if (!t) fallo("Tag no existe", 404);
       if ("residente_id" in b) t.residente_id = b.residente_id;
-      if (b.activo !== undefined && b.activo !== null) t.activo = b.activo;
-      return { id, activo: t.activo };
+      if (b.activo !== undefined && b.activo !== null) t.estado = b.activo ? "activo" : "bloqueado";
+      return { id, activo: t.estado === "activo" };
     },
     espacios: async () => espacios,
     reglas: async () => reglas,
@@ -399,7 +405,8 @@ function demoClient() {
     avisosPago: async () => avisos,
     avisarPago: async (b) => {
       if (avisos.some((a) => a.banco === b.banco && a.nro_operacion === b.nro_operacion)) fallo("Ese número de operación ya fue informado para ese banco", 409);
-      const a = { id: nid(avisos), unidad_id: u1.id, unidad: u1.numero, estado: "pendiente", creado: new Date().toISOString(), motivo: "", ...b }; avisos.unshift(a); return { id: a.id, estado: a.estado };
+      const u = data.unidades.find((x) => x.id === b.unidad_id) || u1;
+      const a = { id: nid(avisos), unidad_id: u.id, unidad: u.numero, estado: "pendiente", creado: new Date().toISOString(), motivo: "", ...b }; avisos.unshift(a); return { id: a.id, estado: a.estado };
     },
     resolverAviso: async (id, aprobar, motivo) => {
       const a = avisos.find((x) => x.id === id); if (!a) fallo("Aviso no existe", 404);

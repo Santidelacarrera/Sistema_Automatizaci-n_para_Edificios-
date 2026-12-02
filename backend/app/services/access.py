@@ -88,6 +88,11 @@ def registrar_vehiculo(db: Session, edificio: Edificio, unidad_id: int, patente:
         tag = db.get(Tag, tag_id)
         if not tag or tag.edificio_id != edificio.id or tag.unidad_id != unidad_id:
             raise AccesoError("Sticker no pertenece a la unidad")
+        if tag.tipo != TipoTag.vehicular or tag.estado != EstadoTag.activo.value:
+            raise AccesoError("El sticker debe ser vehicular y estar activo")
+        otro = db.scalar(select(Vehiculo.id).where(Vehiculo.tag_id == tag.id, Vehiculo.activo.is_(True)))
+        if otro is not None:
+            raise AccesoError("Sticker ya asociado a otro vehículo activo")
     v = Vehiculo(edificio_id=edificio.id, unidad_id=unidad_id, patente=pat, descripcion=descripcion, tag_id=tag_id)
     db.add(v)
     db.flush()
@@ -103,14 +108,19 @@ def cupos_ocupados(db: Session, edificio_id: str, desde, hasta) -> int:
 
 def reservar_visita(db: Session, edificio: Edificio, unidad_id: int, nombre: str, desde, hasta,
                     patente: str = "", usa_estacionamiento: bool = True, usos_max: int = 2) -> Visita:
+    if getattr(desde, "tzinfo", None) or getattr(hasta, "tzinfo", None):
+        raise AccesoError("Use hora local del edificio sin desplazamiento UTC")
     if hasta <= desde:
         raise AccesoError("Rango horario inválido")
+    pat_norm = normalizar_patente(patente)
+    if len(pat_norm) > 12:
+        raise AccesoError("Patente demasiado larga")
     # Bloquea la fila del edificio hasta el commit: dos reservas simultáneas no pueden ver el mismo
     # cupo libre (en PostgreSQL; SQLite ya serializa las escrituras).
     db.execute(select(Edificio.id).where(Edificio.id == edificio.id).with_for_update())
     if usa_estacionamiento and cupos_ocupados(db, edificio.id, desde, hasta) >= edificio.cupos_visitas:
         raise AccesoError("Sin cupos de estacionamiento de visitas en ese horario")
-    v = Visita(edificio_id=edificio.id, unidad_id=unidad_id, nombre_visita=nombre, patente=normalizar_patente(patente),
+    v = Visita(edificio_id=edificio.id, unidad_id=unidad_id, nombre_visita=nombre, patente=pat_norm,
                usa_estacionamiento=usa_estacionamiento, desde=desde, hasta=hasta,
                codigo_qr=secrets.token_urlsafe(24), usos_max=usos_max)
     db.add(v)
@@ -126,6 +136,7 @@ def liberar_no_show(db: Session, edificio: Edificio | None = None) -> int:
     q = select(Visita).where(Visita.estado == EstadoVisita.reservada, Visita.usos == 0)
     if edificio:
         q = q.where(Visita.edificio_id == edificio.id)
+    q = q.order_by(Visita.id).limit(500).with_for_update(skip_locked=True)
     n = 0
     for v in db.scalars(q):
         ed = edificio or db.get(Edificio, v.edificio_id)
@@ -157,6 +168,7 @@ def decidir(db: Session, edificio: Edificio, token: str, punto: str = "peatonal"
     # 1) QR de visita: credencial propia, sirve en cualquier punto y en cualquier modo.
     v = _visita_por_qr(db, edificio, token)
     if v:
+        db.flush()
         return _registrar(db, edificio, token, punto, "qr", _pasar_visita(db, edificio, v, ahora))
     try:
         fuente, valor = _credencial(token, punto, tipo)
@@ -232,7 +244,10 @@ def _autorizar(db: Session, ed: Edificio, valor: str, punto: str, fuente: str, d
     if fuente == "tag":
         return Decision(False, "Credencial desconocida", "denegada")
     # patente
-    veh = db.scalar(select(Vehiculo).where(Vehiculo.edificio_id == ed.id, Vehiculo.patente == valor))
+    q_veh = select(Vehiculo).where(Vehiculo.edificio_id == ed.id, Vehiculo.patente == valor)
+    if ed.anti_passback:
+        q_veh = q_veh.with_for_update()
+    veh = db.scalar(q_veh)
     if not veh:
         return _autorizar_visita_patente(db, ed, valor, ahora)
     if not veh.activo:
@@ -377,7 +392,7 @@ def _anti_passback(ed: Edificio, veh: Vehiculo, direccion: str | None) -> Decisi
 
 
 def _visita_por_qr(db: Session, ed: Edificio, token: str):
-    return db.scalar(select(Visita).where(Visita.edificio_id == ed.id, Visita.codigo_qr == token))
+    return db.scalar(select(Visita).where(Visita.edificio_id == ed.id, Visita.codigo_qr == token).with_for_update())
 
 
 def _pasar_visita(db: Session, ed: Edificio, v: Visita, ahora) -> Decision:

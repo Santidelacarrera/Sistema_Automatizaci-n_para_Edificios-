@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { clp } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 import { Estado, fh } from "./ui";
 import Dispositivos from "./Dispositivos";
 
@@ -29,6 +30,7 @@ export default function Operaciones({ api, esAdmin }) {
   const [auditoria, setAuditoria] = useState(null);
   const apiRef = useRef(api); apiRef.current = api;
   const secuencia = useRef(0);
+  const detalleSeq = useRef(0);
   const request = (m, p, b) => apiRef.current.operar(m, p, b);
   const cargar = async (seccion = tab) => {
     const ticket = ++secuencia.current;
@@ -50,37 +52,47 @@ export default function Operaciones({ api, esAdmin }) {
         const regs = await request("GET", "/registros-comunidad");
         if (ticket === secuencia.current) setRegistrosComunidad(regs || []);
       }
-    } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: e.message }); }
+    } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: mensajeError(e) }); }
   };
-  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setMsg(null); cargar(tab); return () => { secuencia.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setMsg(null); cargar(tab); return () => { secuencia.current++; detalleSeq.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!esAdmin) return;
     Promise.all([request("GET", "/residentes"), request("GET", "/proveedores"), request("GET", "/mantenimientos")])
-      .then(([r, p, m]) => { setPersonas(r); setProveedores(p); setPlanes(m); }).catch((e) => setMsg({ ok: false, t: e.message }));
+      .then(([r, p, m]) => { setPersonas(r); setProveedores(p); setPlanes(m); }).catch((e) => setMsg({ ok: false, t: mensajeError(e) }));
   }, [esAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const accion = async (fn, texto = "Cambios guardados.") => {
     if (busy) return;
     setBusy(true); setMsg(null);
     try { const r = await fn(); setMsg({ ok: true, t: texto }); await cargar(); return r; }
-    catch (e) { setMsg({ ok: false, t: e.message }); return null; }
+    catch (e) { setMsg({ ok: false, t: mensajeError(e) }); return null; }
     finally { setBusy(false); }
   };
   const abrir = async (id, conservarMensaje = false) => {
+    if (busy) return;
+    const dTicket = ++detalleSeq.current;
+    const tabActual = tab;
     setBusy(true); if (!conservarMensaje) setMsg(null);
     try {
-      const det = await request("GET", `${CAMINOS[tab]}/${id}`);
+      const det = await request("GET", `${CAMINOS[tabActual]}/${id}`);
+      if (dTicket !== detalleSeq.current) return;
       setDetalle(det);
-      if (tab === "asambleas") {
-        setCompromisos((await request("GET", `/asambleas/${id}/compromisos`)) || []);
+      if (tabActual === "asambleas") {
+        const comp = (await request("GET", `/asambleas/${id}/compromisos`)) || [];
+        if (dTicket === detalleSeq.current) setCompromisos(comp);
       }
     }
-    catch (e) { setMsg({ ok: false, t: e.message }); } finally { setBusy(false); }
+    catch (e) { if (dTicket === detalleSeq.current) setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(false); }
   };
   const enviar = (ruta, transformar = (d) => d, despues) => async (e) => {
     e.preventDefault(); const f = e.currentTarget; const body = transformar(datosForm(e));
-    const result = await accion(() => request("POST", ruta, body));
-    if (result) { f.reset(); if (despues) await despues(result); }
+    const result = await accion(async () => {
+      const res = await request("POST", ruta, body);
+      if (despues) await despues(res);
+      return res;
+    });
+    if (result) f.reset();
   };
   const personal = personas.filter((r) => r.activo && ["admin", "conserje"].includes(r.rol));
   const opcionesPersonal = personal.map((r) => <option key={r.id} value={r.id}>{r.nombre}</option>);
@@ -107,7 +119,7 @@ export default function Operaciones({ api, esAdmin }) {
         <label>Asunto de soporte<input name="titulo" minLength={3} maxLength={160} required /></label><label>Descripción de la solicitud<textarea name="texto" minLength={3} maxLength={6000} required /></label>
         <button className="btn" disabled={busy}>Enviar solicitud</button></form></section>
       {datos?.length === 0 && <p className="vacio">No hay solicitudes de soporte.</p>}
-      <ul className="items">{datos?.map((t) => <li key={t.id}><button className="mini" onClick={() => abrir(t.id)}>{t.titulo}</button> · {t.estado}</li>)}</ul>
+      <ul className="items">{datos?.map((t) => <li key={t.id}><button className="mini" disabled={busy} onClick={() => abrir(t.id)}>{t.titulo}</button> · {t.estado}</li>)}</ul>
       {detalle && <section className="gestion-card"><h3>{detalle.titulo}</h3><ul className="items">{detalle.mensajes.map((m) => <li key={m.id}>{m.texto} <small>{fh(m.creado)}</small></li>)}</ul>
         <form className="gestion-form" onSubmit={enviar(`/soporte/${detalle.id}/mensajes`, undefined, () => abrir(detalle.id, true))}>
           <label>Mensaje a soporte<textarea name="texto" minLength={3} maxLength={6000} required /></label>
@@ -115,7 +127,7 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="btn" disabled={busy}>Actualizar solicitud</button></form></section>}
     </>}
 
-    {tab === "resumen" && datos && <>
+    {tab === "resumen" && esAdmin && datos && <>
       <div className="gestion-indicadores">{Object.entries(datos).map(([k, v]) => <article key={k}><span>{({ unidades: "Unidades", residentes: "Residentes activos", ocupacion_pct: "Ocupación (%)", ingresos_mes: "Ingresos del mes", deuda: "Deuda total", saldo_favor: "Anticipos disponibles", deuda_vencida: "Deuda vencida", incidencias_abiertas: "Incidencias abiertas", incidencias_criticas: "Incidencias críticas", ordenes_pendientes: "Órdenes por aprobar", encomiendas_pendientes: "Paquetes por retirar" })[k]}</span><strong>{["ingresos_mes", "deuda", "saldo_favor", "deuda_vencida"].includes(k) ? clp(v) : v}</strong></article>)}</div>
       <section className="gestion-card"><h3>Registrar unidad</h3><form className="fila-form" onSubmit={enviar("/unidades", (d) => ({ ...d, coeficiente: Number(d.coeficiente), estacionamientos: Number(d.estacionamientos) }))}>
         <label>Número de unidad<input name="numero" required maxLength={20} /></label>
@@ -131,8 +143,13 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="mini" disabled={busy} onClick={() => accion(() => api.descargar(`/pagos/${p.id}/comprobante.pdf`, `comprobante-${p.id}.pdf`), "Comprobante descargado.")}>Comprobante PDF</button>
           {!p.revertido && p.conciliado && <button className="mini" onClick={() => setReversa(p)}>Revertir pago {p.id}</button>}</li>)}</ul>}
         {reversa && <form className="confirmar" onSubmit={async (e) => {
-          e.preventDefault(); const d = datosForm(e); const r = await accion(() => request("POST", `/pagos/${reversa.id}/revertir`, d));
-          if (r) { setReversa(null); setPagos(await request("GET", "/pagos")); }
+          e.preventDefault(); const d = datosForm(e);
+          const r = await accion(async () => {
+            const res = await request("POST", `/pagos/${reversa.id}/revertir`, d);
+            setPagos(await request("GET", "/pagos"));
+            return res;
+          });
+          if (r) setReversa(null);
         }}><p>La reversa de {clp(reversa.monto)} restablecerá los cargos asociados y quedará auditada.</p>
           <label>Motivo de reversa<input name="motivo" minLength={10} maxLength={500} required /></label>
           <button className="btn peligro" disabled={busy}>Confirmar reversa</button><button type="button" className="btn sec" onClick={() => setReversa(null)}>Cancelar</button></form>}
@@ -165,7 +182,7 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="btn" disabled={busy}>Enviar incidencia</button>
         </form></section>
       {datos?.length === 0 && <p className="vacio">No hay incidencias registradas.</p>}
-      <ul className="items">{datos?.map((i) => <li key={i.id}><button className="mini" onClick={() => abrir(i.id)}>{i.titulo}</button><span className="etq">{i.estado.replaceAll("_", " ")}</span> · {i.prioridad}{i.vencimiento && ` · vence ${i.vencimiento}`}</li>)}</ul>
+      <ul className="items">{datos?.map((i) => <li key={i.id}><button className="mini" disabled={busy} onClick={() => abrir(i.id)}>{i.titulo}</button><span className="etq">{i.estado.replaceAll("_", " ")}</span> · {i.prioridad}{i.vencimiento && ` · vence ${i.vencimiento}`}</li>)}</ul>
       {detalle && <section className="gestion-card" aria-label="Detalle de incidencia"><h3>{detalle.titulo}</h3><p>{detalle.descripcion}</p>
         {esAdmin && detalle.estado !== "cerrada" && <form className="fila-form" key={`${detalle.id}-${detalle.version}`} onSubmit={async (e) => {
           e.preventDefault(); const d = datosForm(e);
@@ -185,7 +202,7 @@ export default function Operaciones({ api, esAdmin }) {
             <label>Presupuesto (CLP)<input type="number" name="presupuesto" min="0" step="0.01" required /></label><button className="btn" disabled={busy}>Crear orden de trabajo</button>
           </form></>}
         {detalle.orden && <><h4>Orden #{detalle.orden.id} · {detalle.orden.estado}</h4><p>{detalle.orden.detalle} · {clp(detalle.orden.presupuesto)}</p>
-          {!["terminada", "rechazada"].includes(detalle.orden.estado) && <form className="fila-form" onSubmit={enviar(`/ordenes-trabajo/${detalle.orden.id}/estado`, (d) => ({ estado: d.estado, evaluacion: d.evaluacion ? Number(d.evaluacion) : null }), () => abrir(detalle.id))}>
+          {esAdmin && !["terminada", "rechazada"].includes(detalle.orden.estado) && <form className="fila-form" onSubmit={enviar(`/ordenes-trabajo/${detalle.orden.id}/estado`, (d) => ({ estado: d.estado, evaluacion: d.evaluacion ? Number(d.evaluacion) : null }), () => abrir(detalle.id))}>
             <label>Acción sobre el trabajo<select name="estado">{({ pendiente: ["aprobada", "rechazada"], aprobada: ["en_progreso", "rechazada"], en_progreso: ["terminada"] }[detalle.orden.estado] || []).map((s) => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}</select></label>
             {detalle.orden.estado === "en_progreso" && <label>Evaluación (1 a 5)<input name="evaluacion" type="number" min="1" max="5" /></label>}
             <button className="btn" disabled={busy}>Confirmar cambio de orden</button></form>}</>}
@@ -213,14 +230,14 @@ export default function Operaciones({ api, esAdmin }) {
     {tab === "asambleas" && <>
       <p className="nota">Consultas comunitarias con registro de participación. La validez jurídica de las votaciones requiere revisión profesional.</p>
       {esAdmin && api.descargar && <p><button type="button" className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar("/asambleas/informe-comite.pdf", "informe-comite.pdf"), "Informe para comité descargado.")}>Descargar informe para comité PDF</button></p>}
-      {esAdmin && <section className="gestion-card"><h3>Preparar asamblea</h3><form className="gestion-form" onSubmit={enviar("/asambleas", (d) => ({ titulo: d.titulo, agenda: d.agenda, fecha: d.fecha, opciones: d.opciones.split("\n") }))}>
+      {esAdmin && <section className="gestion-card"><h3>Preparar asamblea</h3><form className="gestion-form" onSubmit={enviar("/asambleas", (d) => ({ titulo: d.titulo, agenda: d.agenda, fecha: d.fecha, opciones: d.opciones.split("\n").map((s) => s.trim()).filter(Boolean) }))}>
         <label>Título de asamblea<input name="titulo" minLength={3} maxLength={160} required /></label>
         <label>Agenda<textarea name="agenda" minLength={3} maxLength={10000} required /></label>
         <label>Fecha de asamblea<input name="fecha" type="datetime-local" required /></label>
         <label>Opciones de votación (una por línea)<textarea name="opciones" defaultValue={"A favor\nEn contra\nAbstención"} required /></label>
         <button className="btn" disabled={busy}>Crear borrador de asamblea</button></form></section>}
       {datos?.length === 0 && <p className="vacio">No hay asambleas disponibles.</p>}
-      <ul className="items">{datos?.map((a) => <li key={a.id}><button className="mini" onClick={() => abrir(a.id)}>{a.titulo}</button> · {fh(a.fecha)} · {a.estado}</li>)}</ul>
+      <ul className="items">{datos?.map((a) => <li key={a.id}><button className="mini" disabled={busy} onClick={() => abrir(a.id)}>{a.titulo}</button> · {fh(a.fecha)} · {a.estado}</li>)}</ul>
       {detalle && <section className="gestion-card"><h3>{detalle.titulo}</h3><p>{detalle.agenda}</p><p>{detalle.participantes} representantes · {detalle.asistentes} asistentes</p>
         {esAdmin && detalle.estado === "borrador" && <><form className="fila-form" onSubmit={enviar(`/asambleas/${detalle.id}/participantes`, (d) => ({ residente_id: Number(d.residente_id) }), () => abrir(detalle.id))}>
           <label>Representante autorizado<select name="residente_id" required><option value="">Elegir representante</option>{personas.filter((r) => r.activo && r.rol !== "conserje").map((r) => <option key={r.id} value={r.id}>{r.nombre} · {r.unidad}</option>)}</select></label>
@@ -371,7 +388,7 @@ export default function Operaciones({ api, esAdmin }) {
       </section>
       <section className="gestion-card"><h3>Presupuesto por rubro</h3>
         <form className="fila-form" onSubmit={enviar("/contabilidad/presupuestos", (d) => ({ ...d, monto_presupuestado: Number(d.monto_presupuestado) }))}>
-          <label>Período (AAAA-MM)<input name="periodo" defaultValue={new Date().toISOString().slice(0, 7)} required /></label>
+          <label>Período (AAAA-MM)<input name="periodo" pattern="\d{4}-(0[1-9]|1[0-2])" title="Formato AAAA-MM" defaultValue={new Date().toISOString().slice(0, 7)} required /></label>
           <label>Rubro<input name="categoria" defaultValue="mantenimiento" required /></label>
           <label>Presupuesto (CLP)<input name="monto_presupuestado" type="number" min="0" required /></label>
           <button className="btn" disabled={busy}>Guardar presupuesto</button>
@@ -381,14 +398,18 @@ export default function Operaciones({ api, esAdmin }) {
         </ul>}
       </section>
       <section className="gestion-card"><h3>Convenios de pago</h3>
-        <form className="gestion-form" onSubmit={enviar("/convenios-pago", (d) => ({
-          unidad_id: Number(d.unidad_id),
-          monto_total: Number(d.monto_total),
-          pie_inicial: d.pie_inicial ? Number(d.pie_inicial) : 0,
-          cuotas: Number(d.cuotas),
-          tasa_interes_pct: d.tasa_interes_pct ? Number(d.tasa_interes_pct) : 0,
-          observaciones: d.observaciones || "",
-        }))}>
+        <form className="gestion-form" onSubmit={async (e) => {
+          e.preventDefault(); const f = e.currentTarget; const d = datosForm(e);
+          const montoTotal = Number(d.monto_total);
+          const pieInicial = d.pie_inicial ? Number(d.pie_inicial) : 0;
+          if (pieInicial >= montoTotal) { setMsg({ ok: false, t: "El pie inicial debe ser menor al monto total." }); return; }
+          const r = await accion(() => request("POST", "/convenios-pago", {
+            unidad_id: Number(d.unidad_id), monto_total: montoTotal, pie_inicial: pieInicial,
+            cuotas: Number(d.cuotas), tasa_interes_pct: d.tasa_interes_pct ? Number(d.tasa_interes_pct) : 0,
+            observaciones: d.observaciones || "",
+          }));
+          if (r) f.reset();
+        }}>
           <label>Departamento<select name="unidad_id" required><option value="">Elegir unidad</option>{contabExtra.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}</select></label>
           <label>Monto total (CLP)<input name="monto_total" type="number" min="1" step="0.01" required /></label>
           <label>Pie inicial (CLP)<input name="pie_inicial" type="number" min="0" step="0.01" defaultValue="0" /></label>

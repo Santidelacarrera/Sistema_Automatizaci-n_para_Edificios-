@@ -7,8 +7,10 @@ from datetime import date as dt_date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import hoy_local
@@ -26,25 +28,28 @@ router = APIRouter(tags=["gestion"])
 Global = Annotated[Principal, Depends(require_roles(Rol.superadmin))]
 
 
-def _dec(val, nombre: str) -> Decimal:
+def _dec(val, nombre: str, *, max_abs: Decimal = Decimal("999999999999"), dec_q: str | None = None) -> Decimal:
     if val is None or isinstance(val, bool) or (isinstance(val, str) and not val.strip()):
         raise HTTPException(422, f"{nombre} inválido")
     try:
         d = Decimal(str(val).strip())
+        if not d.is_finite() or abs(d) > max_abs:
+            raise HTTPException(422, f"{nombre} fuera de rango")
+        return d.quantize(Decimal(dec_q)) if dec_q else d
     except (InvalidOperation, ValueError):
         raise HTTPException(422, f"{nombre} inválido") from None
-    if not d.is_finite():
-        raise HTTPException(422, f"{nombre} inválido")
-    return d
 
 
 def _entero(val, nombre: str) -> int:
-    if isinstance(val, bool) or val is None or (isinstance(val, str) and not val.strip()):
+    if isinstance(val, (bool, float)) or val is None or (isinstance(val, str) and not val.strip()):
         raise HTTPException(422, f"{nombre} inválido")
     try:
-        return int(val)
-    except (ValueError, TypeError):
+        n = int(val)
+    except (ValueError, TypeError, OverflowError):
         raise HTTPException(422, f"{nombre} inválido") from None
+    if n < -2_147_483_648 or n > 2_147_483_647:
+        raise HTTPException(422, f"{nombre} fuera de rango")
+    return n
 
 
 _RE_PERIODO = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -167,26 +172,31 @@ def dashboard(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
 @router.get("/edificios/{edificio_id}/auditoria")
 def auditoria(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     edificio(db, user, edificio_id)
-    return [ficha(e, "id tipo payload creado") for e in db.scalars(select(Evento).where(
-        Evento.edificio_id == edificio_id).order_by(Evento.id.desc()).limit(200))]
+    q = select(Evento).where(Evento.edificio_id == edificio_id)
+    if user.rol != Rol.superadmin:
+        q = q.where(Evento.tipo.not_like("saas.%"))
+    return [ficha(e, "id tipo payload creado") for e in db.scalars(q.order_by(Evento.id.desc()).limit(200))]
 
 
 @router.get("/edificios/{edificio_id}/finanzas/exportar.csv")
 def exportar(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     edificio(db, user, edificio_id)
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["tipo", "id", "unidad_id", "fecha_periodo", "concepto", "monto", "saldo", "estado"])
     def seguro(valor):
         valor = str(valor)
         return "'" + valor if valor.lstrip().startswith(("=", "+", "-", "@")) else valor
-    for c in db.scalars(select(Cargo).where(Cargo.edificio_id == edificio_id).order_by(Cargo.id)):
-        writer.writerow(["cargo", c.id, c.unidad_id, c.periodo, seguro(c.concepto), c.monto, c.saldo, ""])
-    for p in db.scalars(select(Pago).where(Pago.edificio_id == edificio_id, Pago.duplicado_de_id.is_(None)).order_by(Pago.id)):
-        writer.writerow(["pago", p.id, p.unidad_id, p.fecha, seguro(p.referencia), p.monto, p.excedente,
-                         "revertido" if p.revertido else "conciliado" if p.conciliado else "pendiente"])
-    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="movimientos.csv"'})
+    def fila_csv(row):
+        buf = io.StringIO()
+        csv.writer(buf).writerow(row)
+        return buf.getvalue()
+    def generar():
+        yield "\ufeff" + fila_csv(["tipo", "id", "unidad_id", "fecha_periodo", "concepto", "monto", "saldo", "estado"])
+        for c in db.scalars(select(Cargo).where(Cargo.edificio_id == edificio_id).order_by(Cargo.id).execution_options(yield_per=500)):
+            yield fila_csv(["cargo", c.id, c.unidad_id, c.periodo, seguro(c.concepto), c.monto, c.saldo, ""])
+        for p in db.scalars(select(Pago).where(Pago.edificio_id == edificio_id, Pago.duplicado_de_id.is_(None)).order_by(Pago.id).execution_options(yield_per=500)):
+            yield fila_csv(["pago", p.id, p.unidad_id, p.fecha, seguro(p.referencia), p.monto, p.excedente,
+                            "revertido" if p.revertido else "conciliado" if p.conciliado else "pendiente"])
+    return StreamingResponse(generar(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="movimientos.csv"'})
 
 
 @router.get("/edificios/{edificio_id}/automatizaciones")
@@ -345,50 +355,75 @@ def guardar_presupuesto(edificio_id: str, body: dict, user: Admin, db: Session =
 
 
 @router.get("/edificios/{edificio_id}/contabilidad/balance")
-def balance_y_estado_financiero(edificio_id: str, user: Admin, anio: int | None = None, db: Session = Depends(get_db)):
+def balance_y_estado_financiero(
+    edificio_id: str, user: Admin, anio: int | None = Query(None, ge=2000, le=2100), db: Session = Depends(get_db),
+):
     """Balance general, estado de resultados, flujo de caja, cuentas por cobrar/pagar y fondo de reserva."""
     from ..operations_models import MovimientoContable, PresupuestoRubro
     edificio(db, user, edificio_id)
-    anio_str = str(anio or hoy_local().year)
-    movs = db.scalars(select(MovimientoContable).where(
-        MovimientoContable.edificio_id == edificio_id, MovimientoContable.estado != "anulado")).all()
-    pagos_ok = db.scalars(select(Pago).where(
+    anio_int = int(anio or hoy_local().year)
+    anio_str = str(anio_int)
+    ingresos_cobranza = float(db.scalar(select(func.coalesce(func.sum(Pago.monto), 0)).where(
         Pago.edificio_id == edificio_id, Pago.conciliado.is_(True),
-        Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None))).all()
-    cargos_all = db.scalars(select(Cargo).where(Cargo.edificio_id == edificio_id)).all()
-    unidades_all = db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id)).all()
+        Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None))) or 0)
+    mov_sums = db.execute(select(
+        func.coalesce(func.sum(case(
+            ((MovimientoContable.tipo == "ingreso") & (MovimientoContable.pago_id.is_(None))
+             & (MovimientoContable.estado.in_(("pagado", "confirmado"))), MovimientoContable.monto),
+            else_=0,
+        )), 0),
+        func.coalesce(func.sum(case(
+            ((MovimientoContable.tipo == "egreso") & (MovimientoContable.estado.in_(("pagado", "confirmado"))), MovimientoContable.monto),
+            else_=0,
+        )), 0),
+        func.coalesce(func.sum(case(
+            ((MovimientoContable.tipo == "egreso") & (MovimientoContable.estado.in_(("pendiente", "aprobado"))), MovimientoContable.monto),
+            else_=0,
+        )), 0),
+    ).where(MovimientoContable.edificio_id == edificio_id, MovimientoContable.estado != "anulado")).one()
+    ingresos_extra, egresos_pagados, cuentas_por_pagar = float(mov_sums[0] or 0), float(mov_sums[1] or 0), float(mov_sums[2] or 0)
 
-    ingresos_cobranza = sum(float(p.monto) for p in pagos_ok)
-    ingresos_extra = sum(float(m.monto) for m in movs if m.tipo == "ingreso" and m.pago_id is None)
-    egresos_pagados = sum(float(m.monto) for m in movs if m.tipo == "egreso" and m.estado in ("pagado", "confirmado"))
-    cuentas_por_pagar = sum(float(m.monto) for m in movs if m.tipo == "egreso" and m.estado in ("pendiente", "aprobado"))
-    cuentas_por_cobrar = sum(float(c.saldo) for c in cargos_all if float(c.saldo) > 0)
-    fondo_reserva_emitido = sum(float(c.monto) for c in cargos_all if c.categoria == "fondo_reserva")
-    fondo_reserva_recaudado = sum(float(c.monto) - float(c.saldo) for c in cargos_all if c.categoria == "fondo_reserva")
-    anticipos_residentes = sum(float(u.saldo_favor) for u in unidades_all)
+    cargo_sums = db.execute(select(
+        func.coalesce(func.sum(case((Cargo.saldo > 0, Cargo.saldo), else_=0)), 0),
+        func.coalesce(func.sum(case((Cargo.categoria == "fondo_reserva", Cargo.monto), else_=0)), 0),
+        func.coalesce(func.sum(case((Cargo.categoria == "fondo_reserva", Cargo.monto - Cargo.saldo), else_=0)), 0),
+    ).where(Cargo.edificio_id == edificio_id)).one()
+    cuentas_por_cobrar, fondo_reserva_emitido, fondo_reserva_recaudado = float(cargo_sums[0] or 0), float(cargo_sums[1] or 0), float(cargo_sums[2] or 0)
+    anticipos_residentes = float(db.scalar(select(func.coalesce(func.sum(Unidad.saldo_favor), 0)).where(
+        Unidad.edificio_id == edificio_id)) or 0)
 
     caja_disponible = round(ingresos_cobranza + ingresos_extra - egresos_pagados, 2)
     activos = round(caja_disponible + cuentas_por_cobrar, 2)
     pasivos = round(cuentas_por_pagar + anticipos_residentes, 2)
     patrimonio = round(activos - pasivos, 2)
 
-    # Flujo mensual del año solicitado
+    # Flujo mensual acotado al año solicitado
     flujo_mensual = {}
-    for p in pagos_ok:
-        per = p.fecha.strftime("%Y-%m")
-        if per.startswith(anio_str):
-            flujo_mensual.setdefault(per, {"ingresos": 0.0, "egresos": 0.0})["ingresos"] += float(p.monto)
-    for m in movs:
-        if m.periodo.startswith(anio_str):
-            slot = flujo_mensual.setdefault(m.periodo, {"ingresos": 0.0, "egresos": 0.0})
-            if m.tipo == "ingreso" and m.pago_id is None:
-                slot["ingresos"] += float(m.monto)
-            elif m.tipo == "egreso" and m.estado != "anulado":
-                slot["egresos"] += float(m.monto)
+    pref_anio = f"{anio_str}-"
+    for p_fecha, p_monto in db.execute(select(Pago.fecha, Pago.monto).where(
+        Pago.edificio_id == edificio_id, Pago.conciliado.is_(True),
+        Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None),
+        Pago.fecha >= dt_date(anio_int, 1, 1), Pago.fecha <= dt_date(anio_int, 12, 31),
+    )).all():
+        per = p_fecha.strftime("%Y-%m")
+        flujo_mensual.setdefault(per, {"ingresos": 0.0, "egresos": 0.0})["ingresos"] += float(p_monto)
+    for m_per, m_tipo, m_estado, m_pago_id, m_monto in db.execute(select(
+        MovimientoContable.periodo, MovimientoContable.tipo, MovimientoContable.estado,
+        MovimientoContable.pago_id, MovimientoContable.monto,
+    ).where(
+        MovimientoContable.edificio_id == edificio_id,
+        MovimientoContable.estado != "anulado",
+        MovimientoContable.periodo.like(f"{pref_anio}%"),
+    )).all():
+        slot = flujo_mensual.setdefault(m_per, {"ingresos": 0.0, "egresos": 0.0})
+        if m_tipo == "ingreso" and m_pago_id is None and m_estado in ("pagado", "confirmado"):
+            slot["ingresos"] += float(m_monto)
+        elif m_tipo == "egreso" and m_estado in ("pagado", "confirmado"):
+            slot["egresos"] += float(m_monto)
 
-    presupuestos = db.scalars(select(PresupuestoRubro).where(PresupuestoRubro.edificio_id == edificio_id)).all()
+    total_presupuestos = db.scalar(select(func.count(PresupuestoRubro.id)).where(PresupuestoRubro.edificio_id == edificio_id)) or 0
     return {
-        "anio": int(anio_str),
+        "anio": anio_int,
         "caja_disponible": caja_disponible,
         "ingresos_totales": round(ingresos_cobranza + ingresos_extra, 2),
         "egresos_totales": round(egresos_pagados, 2),
@@ -409,7 +444,7 @@ def balance_y_estado_financiero(edificio_id: str, user: Admin, anio: int | None 
              "neto": round(v["ingresos"] - v["egresos"], 2)}
             for k, v in sorted(flujo_mensual.items())
         ],
-        "presupuestos_registrados": len(presupuestos),
+        "presupuestos_registrados": int(total_presupuestos),
     }
 
 
@@ -471,7 +506,7 @@ def ajustar_cargo(edificio_id: str, cargo_id: int, body: dict, user: Admin, db: 
     c = db.scalar(select(Cargo).where(Cargo.id == cargo_id, Cargo.edificio_id == edificio_id).with_for_update())
     if not c:
         raise HTTPException(404, "Cargo no existe en este edificio")
-    descuento = _dec(body.get("descuento"), "descuento").quantize(Decimal("0.01"))
+    descuento = _dec(body.get("descuento"), "descuento", dec_q="0.01")
     motivo = str(body.get("motivo") or "").strip()
     if descuento <= 0 or descuento > Decimal(str(c.saldo)):
         raise HTTPException(422, "El descuento debe ser mayor que cero y no superar el saldo pendiente del cargo")
@@ -496,7 +531,7 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
     from ..config import settings
     from ..operations_models import TransaccionPasarela
     from ..services import payment_gateways
-    edificio(db, user, edificio_id, True)
+    edificio(db, user, edificio_id)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
     yo = db.get(Residente, user.residente_id)
@@ -511,9 +546,11 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
     previa = db.scalar(select(TransaccionPasarela).where(
         TransaccionPasarela.edificio_id == edificio_id, TransaccionPasarela.idempotencia == idemp))
     if previa:
+        if previa.unidad_id != u.id or (user.rol == Rol.residente and previa.residente_id != user.residente_id):
+            raise HTTPException(409, "Clave de idempotencia ya utilizada")
         return ficha(previa, "id proveedor orden_compra token_pasarela monto estado url_pago pago_id")
     if body.get("monto") not in (None, ""):
-        monto_dec = _dec(body.get("monto"), "monto").quantize(Decimal("0.01"))
+        monto_dec = _dec(body.get("monto"), "monto", dec_q="0.01")
         if monto_dec <= 0 or monto_dec > Decimal("999999999999"):
             raise HTTPException(422, "Indique un monto mayor que cero")
         monto = float(monto_dec)
@@ -603,12 +640,16 @@ def analisis_ia(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
 @router.post("/edificios/{edificio_id}/ia/asistente")
 def asistente_ia(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
     from ..services import llm
+    from ..services.qa_engine.guardrails import detectar_prompt_injection
     edificio(db, user, edificio_id)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
     pregunta = str(body.get("pregunta") or "").strip()
-    if len(pregunta) < 3:
-        raise HTTPException(422, "Escriba una consulta de al menos 3 caracteres")
+    if len(pregunta) < 3 or len(pregunta) > 2000:
+        raise HTTPException(422, "La consulta debe tener entre 3 y 2000 caracteres")
+    bloqueado, motivo = detectar_prompt_injection(pregunta, edificio_id)
+    if bloqueado:
+        raise HTTPException(422, motivo)
     uid_restringida = None
     if user.rol == Rol.residente:
         yo = db.get(Residente, user.residente_id)
@@ -624,9 +665,11 @@ def ver_mi_perfil(edificio_id: str, user: User, db: Session = Depends(get_db)):
 
 
 @router.patch("/edificios/{edificio_id}/mi-perfil")
-def actualizar_mi_perfil(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
+def actualizar_mi_perfil(edificio_id: str, body: dict, request: Request, user: User, db: Session = Depends(get_db)):
     from .. import validacion
+    from ..models import IntentoLogin
     from ..security import hash_password, verify_password
+    from .auth import _bloqueado, _ip
     edificio(db, user, edificio_id, True)
     r = db.get(Residente, user.residente_id)
     if "nombre" in body and body["nombre"]:
@@ -639,7 +682,7 @@ def actualizar_mi_perfil(edificio_id: str, body: dict, user: User, db: Session =
         if em and not validacion.email_valido(em):
             raise HTTPException(422, "Correo inválido")
         if em and db.scalar(select(Residente.id).where(
-            Residente.edificio_id == edificio_id,
+            Residente.edificio_id == r.edificio_id,
             func.lower(Residente.email) == em.lower(),
             Residente.id != r.id,
             Residente.activo.is_(True),
@@ -652,9 +695,18 @@ def actualizar_mi_perfil(edificio_id: str, body: dict, user: User, db: Session =
             raise HTTPException(422, "Teléfono inválido")
         r.telefono = validacion.telefono_normalizar(tel) if tel else ""
     if body.get("password"):
+        ip = _ip(request)
+        clave_pw = f"perfil_pw:{r.id}"
+        espera = _bloqueado(db, clave_pw, ip)
+        if espera:
+            raise HTTPException(429, f"Demasiados intentos fallidos. Intente en {espera} minuto(s).",
+                                headers={"Retry-After": str(espera * 60)})
         actual = str(body.get("password_actual") or "")
-        if not actual or not verify_password(actual, r.password_hash):
+        if not actual or not r.password_hash or not verify_password(actual, r.password_hash):
+            db.add(IntentoLogin(clave=clave_pw, ip=ip, exitoso=False))
+            db.commit()
             raise HTTPException(401, "Contraseña actual incorrecta")
+        db.execute(delete(IntentoLogin).where(IntentoLogin.clave == clave_pw, IntentoLogin.exitoso.is_(False)))
         pw = str(body["password"])
         if len(pw) < 8 or len(pw) > 1024:
             raise HTTPException(422, "La contraseña debe tener entre 8 y 1024 caracteres")
@@ -674,53 +726,67 @@ def buscar_global(edificio_id: str, q: str = "", user: User = ..., db: Session =
     if len(termino) < 2:
         return {"unidades": [], "residentes": [], "incidencias": [], "documentos": [], "proveedores": []}
 
+    patron = f"%{termino}%"
     es_residente = user.rol == Rol.residente
     yo = db.get(Residente, user.residente_id) if es_residente else None
     mi_unidad_id = yo.unidad_id if yo else None
 
-    q_unidades = select(Unidad).where(Unidad.edificio_id == edificio_id)
+    q_unidades = select(Unidad).where(
+        Unidad.edificio_id == edificio_id,
+        or_(Unidad.numero.ilike(patron), Unidad.torre.ilike(patron)),
+    )
     if es_residente:
         q_unidades = q_unidades.where(Unidad.id == mi_unidad_id)
     unidades = [
         {"id": u.id, "numero": u.numero, "torre": u.torre or ""}
-        for u in db.scalars(q_unidades).all()
-        if termino in (u.numero or "").lower() or termino in (u.torre or "").lower()
-    ][:10]
+        for u in db.scalars(q_unidades.limit(10)).all()
+    ]
 
-    q_res = select(Residente).where(Residente.edificio_id == edificio_id, Residente.activo.is_(True))
+    q_res = select(Residente).where(
+        Residente.edificio_id == edificio_id,
+        Residente.activo.is_(True),
+        or_(Residente.nombre.ilike(patron), Residente.email.ilike(patron)),
+    )
     if es_residente:
         q_res = q_res.where(Residente.unidad_id == mi_unidad_id)
     residentes = [
         {"id": r.id, "nombre": r.nombre, "unidad_id": r.unidad_id, "rol": r.rol.value}
-        for r in db.scalars(q_res).all()
-        if termino in (r.nombre or "").lower() or termino in (r.email or "").lower()
-    ][:10]
+        for r in db.scalars(q_res.limit(10)).all()
+    ]
 
-    q_inc = select(Incidencia).where(Incidencia.edificio_id == edificio_id)
+    q_inc = select(Incidencia).where(
+        Incidencia.edificio_id == edificio_id,
+        or_(Incidencia.titulo.ilike(patron), Incidencia.descripcion.ilike(patron)),
+    )
     if es_residente:
         q_inc = q_inc.where(Incidencia.unidad_id == mi_unidad_id)
     incidencias = [
         {"id": i.id, "titulo": i.titulo, "estado": i.estado, "prioridad": i.prioridad}
-        for i in db.scalars(q_inc).all()
-        if termino in (i.titulo or "").lower() or termino in (i.descripcion or "").lower()
-    ][:10]
+        for i in db.scalars(q_inc.limit(10)).all()
+    ]
 
-    q_docs = select(Documento).where(Documento.edificio_id == edificio_id)
+    q_docs = select(Documento).where(
+        Documento.edificio_id == edificio_id,
+        or_(Documento.titulo.ilike(patron), Documento.categoria.ilike(patron)),
+    )
     if user.rol not in (Rol.admin, Rol.superadmin):
         q_docs = q_docs.where(Documento.publico_comunidad.is_(True))
     documentos = [
         {"id": d.id, "titulo": d.titulo, "categoria": d.categoria}
-        for d in db.scalars(q_docs).all()
-        if termino in (d.titulo or "").lower() or termino in (d.categoria or "").lower()
-    ][:10]
+        for d in db.scalars(q_docs.limit(10)).all()
+    ]
 
     proveedores = []
-    if not es_residente:
+    if user.rol in (Rol.admin, Rol.superadmin):
         proveedores = [
             {"id": p.id, "nombre": p.nombre, "servicio": p.servicio}
-            for p in db.scalars(select(Proveedor).where(Proveedor.edificio_id == edificio_id)).all()
-            if termino in (p.nombre or "").lower() or termino in (p.servicio or "").lower()
-        ][:10]
+            for p in db.scalars(
+                select(Proveedor).where(
+                    Proveedor.edificio_id == edificio_id,
+                    or_(Proveedor.nombre.ilike(patron), Proveedor.servicio.ilike(patron)),
+                ).limit(10)
+            ).all()
+        ]
 
     return {
         "unidades": unidades,
@@ -738,9 +804,14 @@ def eliminar_o_desactivar_edificio(edificio_id: str, user: Global, db: Session =
     tiene_unidades = db.scalar(select(func.count(Unidad.id)).where(Unidad.edificio_id == edificio_id)) or 0
     tiene_cargos = db.scalar(select(func.count(Cargo.id)).where(Cargo.edificio_id == edificio_id)) or 0
     if tiene_unidades == 0 and tiene_cargos == 0:
-        db.delete(e)
-        db.commit()
-        return {"id": edificio_id, "eliminado": True, "activo": False}
+        try:
+            with db.begin_nested():
+                db.delete(e)
+                db.flush()
+            db.commit()
+            return {"id": edificio_id, "eliminado": True, "activo": False}
+        except IntegrityError:
+            pass
     e.activo = False
     auditar(db, user, edificio_id, "edificio.desactivado", edificio_id)
     db.commit()
@@ -785,7 +856,7 @@ def aplicar_multa(edificio_id: str, body: dict, user: Admin, db: Session = Depen
     edificio(db, user, edificio_id, True)
     uid = _entero(body.get("unidad_id"), "unidad_id")
     u = recurso(db, Unidad, edificio_id, uid)
-    monto = _dec(body.get("monto"), "Monto").quantize(Decimal("0.01"))
+    monto = _dec(body.get("monto"), "Monto", dec_q="0.01")
     if monto <= 0 or monto > Decimal("999999999999"):
         raise HTTPException(422, "El monto de la multa debe ser mayor a 0")
     motivo = str(body.get("motivo") or "Infracción al reglamento interno").strip()[:180]
@@ -795,7 +866,7 @@ def aplicar_multa(edificio_id: str, body: dict, user: Admin, db: Session = Depen
         unidad_id=u.id,
         periodo=periodo,
         categoria="multa",
-        concepto=f"Multa: {motivo}",
+        concepto=f"Multa: {motivo}"[:80],
         monto=monto,
         saldo=monto,
         vencimiento=hoy_local() + timedelta(days=15),
@@ -803,7 +874,7 @@ def aplicar_multa(edificio_id: str, body: dict, user: Admin, db: Session = Depen
     db.add(cargo)
     db.flush()
     for res in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id, Residente.unidad_id == u.id, Residente.activo.is_(True))).all():
-        db.add(Notificacion(edificio_id=edificio_id, residente_id=res.id, clave=f"multa:{cargo.id}", titulo="Multa aplicada", texto=cargo.concepto, canal="app"))
+        db.add(Notificacion(edificio_id=edificio_id, residente_id=res.id, clave=f"multa:{cargo.id}", titulo="Multa aplicada", texto=cargo.concepto, canal="app", estado="disponible"))
     auditar(db, user, edificio_id, "finanzas.multa", cargo.id, unidad_id=u.id, monto=float(monto))
     db.commit()
     cache_invalidate(f"dash:{edificio_id}")
@@ -815,13 +886,20 @@ def ver_fondo_reserva(edificio_id: str, user: Admin, db: Session = Depends(get_d
     """Saldo y movimientos del fondo de reserva del edificio (05.04)."""
     from ..operations_models import MovimientoContable
     edificio(db, user, edificio_id)
+    sumas = db.execute(select(
+        func.coalesce(func.sum(case((MovimientoContable.tipo == "ingreso", MovimientoContable.monto), else_=0)), 0),
+        func.coalesce(func.sum(case((MovimientoContable.tipo == "egreso", MovimientoContable.monto), else_=0)), 0),
+    ).where(
+        MovimientoContable.edificio_id == edificio_id,
+        MovimientoContable.categoria == "fondo_reserva",
+        MovimientoContable.estado != "anulado",
+    )).one()
+    aportes, egresos = float(sumas[0] or 0), float(sumas[1] or 0)
     movs = db.scalars(select(MovimientoContable).where(
         MovimientoContable.edificio_id == edificio_id,
         MovimientoContable.categoria == "fondo_reserva",
         MovimientoContable.estado != "anulado",
-    ).order_by(MovimientoContable.id.desc())).all()
-    aportes = sum(float(m.monto) for m in movs if m.tipo == "ingreso")
-    egresos = sum(float(m.monto) for m in movs if m.tipo == "egreso")
+    ).order_by(MovimientoContable.id.desc()).limit(500)).all()
     return {
         "saldo": round(aportes - egresos, 2),
         "aportes": round(aportes, 2),
@@ -838,7 +916,7 @@ def registrar_fondo_reserva(edificio_id: str, body: dict, user: Admin, db: Sessi
     tipo = str(body.get("tipo") or "ingreso").strip().lower()
     if tipo not in ("ingreso", "egreso"):
         raise HTTPException(422, "tipo debe ser 'ingreso' o 'egreso'")
-    monto = _dec(body.get("monto"), "Monto").quantize(Decimal("0.01"))
+    monto = _dec(body.get("monto"), "Monto", dec_q="0.01")
     if monto <= 0 or monto > Decimal("999999999999"):
         raise HTTPException(422, "Monto debe ser mayor a 0")
     concepto = str(body.get("concepto") or "Movimiento fondo de reserva").strip()[:180]
@@ -896,13 +974,13 @@ def calendario_comunitario(edificio_id: str, user: User, db: Session = Depends(g
     q_asam = select(Asamblea).where(Asamblea.edificio_id == edificio_id)
     if user.rol not in (Rol.admin, Rol.superadmin):
         q_asam = q_asam.where(Asamblea.estado != "borrador")
-    for a in db.scalars(q_asam).all():
+    for a in db.scalars(q_asam.order_by(Asamblea.fecha.desc()).limit(200)).all():
         eventos.append({"tipo": "asamblea", "id": a.id, "titulo": a.titulo, "fecha": a.fecha.isoformat(), "estado": a.estado})
-    for pm in db.scalars(select(PlanMantenimiento).where(PlanMantenimiento.edificio_id == edificio_id, PlanMantenimiento.activo.is_(True))).all():
+    for pm in db.scalars(select(PlanMantenimiento).where(PlanMantenimiento.edificio_id == edificio_id, PlanMantenimiento.activo.is_(True)).order_by(PlanMantenimiento.proxima_fecha.desc()).limit(200)).all():
         eventos.append({"tipo": "mantenimiento", "id": pm.id, "titulo": pm.titulo, "fecha": pm.proxima_fecha.isoformat(), "estado": "programado"})
-    for r in db.scalars(select(ReservaEspacio).where(ReservaEspacio.edificio_id == edificio_id, ReservaEspacio.estado.in_(("confirmada", "aprobada")))).all():
+    for r in db.scalars(select(ReservaEspacio).where(ReservaEspacio.edificio_id == edificio_id, ReservaEspacio.estado.in_(("confirmada", "aprobada"))).order_by(ReservaEspacio.desde.desc()).limit(200)).all():
         eventos.append({"tipo": "reserva", "id": r.id, "titulo": f"Reserva espacio #{r.espacio_id}", "fecha": r.desde.isoformat(), "estado": r.estado})
-    for b in db.scalars(select(BloqueoEspacio).where(BloqueoEspacio.edificio_id == edificio_id)).all():
+    for b in db.scalars(select(BloqueoEspacio).where(BloqueoEspacio.edificio_id == edificio_id).order_by(BloqueoEspacio.desde.desc()).limit(200)).all():
         eventos.append({"tipo": "bloqueo", "id": b.id, "titulo": b.motivo, "fecha": b.desde.isoformat(), "estado": "bloqueado"})
     eventos.sort(key=lambda x: x["fecha"])
     return {"total": len(eventos), "eventos": eventos}
@@ -931,7 +1009,13 @@ def actualizar_ubicacion_unidad(edificio_id: str, unidad_id: int, body: dict, us
         u.torre = str(body["torre"] or "").strip()[:40]
     if "piso" in body:
         piso_raw = body["piso"]
-        u.piso = _entero(piso_raw, "piso") if (piso_raw is not None and piso_raw != "") else None
+        if piso_raw is not None and piso_raw != "":
+            piso_val = _entero(piso_raw, "piso")
+            if piso_val < -20 or piso_val > 300:
+                raise HTTPException(422, "Piso fuera de rango (-20 a 300)")
+            u.piso = piso_val
+        else:
+            u.piso = None
     auditar(db, user, edificio_id, "unidad.ubicacion", u.id, torre=u.torre, piso=u.piso)
     db.commit()
     return {"id": u.id, "numero": u.numero, "torre": u.torre, "piso": u.piso}
@@ -991,6 +1075,9 @@ def resumen_eventos(edificio_id: str, user: Admin, db: Session = Depends(get_db)
     """Análisis agrupado de eventos del edificio por tipo (22.14)."""
     from collections import Counter
     edificio(db, user, edificio_id)
-    evs = db.scalars(select(Evento).where(Evento.edificio_id == edificio_id).order_by(Evento.id.desc()).limit(1000)).all()
+    q = select(Evento).where(Evento.edificio_id == edificio_id)
+    if user.rol != Rol.superadmin:
+        q = q.where(Evento.tipo.not_like("saas.%"))
+    evs = db.scalars(q.order_by(Evento.id.desc()).limit(1000)).all()
     conteo = Counter(e.tipo for e in evs)
     return {"total": len(evs), "por_tipo": [{"tipo": k, "cantidad": v} for k, v in conteo.most_common()]}

@@ -14,15 +14,19 @@ PATRONES = [
     ("URL de base de datos con usuario y clave",
      re.compile(r"\b(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|rediss?)://([^:/\s'\"]+):([^@\s/'\"]+)@"), 2),
     ("clave de API de Anthropic", re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"), 0),
+    ("token de servicio o nube", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b"), 0),
     ("clave privada", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), 0),
     ("secreto asignado en un archivo de configuración",
-     re.compile(r"(?m)^\s*(JWT_SECRET|SMTP_PASSWORD|EVOLUTION_APIKEY|WHATSAPP_WEBHOOK_TOKEN|DB_PASSWORD|"
+     re.compile(r"(?m)^\s*(JWT_SECRET|MFA_ENCRYPTION_KEY|PAYMENT_WEBHOOK_SECRET|TRANSBANK_API_KEY|"
+                r"MERCADOPAGO_ACCESS_TOKEN|KHIPU_API_KEY|FCM_SERVER_KEY|TWILIO_AUTH_TOKEN|"
+                r"WHATSAPP_CLOUD_TOKEN|WHATSAPP_APP_SECRET|LPR_DEVICE_KEY|LPR_TOKEN_CAMARA|"
+                r"SMTP_PASSWORD|EVOLUTION_APIKEY|WHATSAPP_WEBHOOK_TOKEN|DB_PASSWORD|"
                 r"ANTHROPIC_API_KEY|DEVICE_KEY\w*|SUPABASE\w*)\s*[=:]\s*['\"]?([^\s'\"#]+)"), 2),
 ]
 # Valores que son ejemplos o marcadores, no secretos reales.
 MARCADORES = ("cambiar", "pegar", "ejemplo", "example", "usuario", "clave", "password", "contrasena",
               "xxx", "<", "${", "tu-", "your", "changeme", "placeholder", "host", "...", "secreto",
-              "none", "edificio", "*")  # "*" = valor ya enmascarado (p. ej. ****abcd)
+              "none", "edificio", "****")  # "****" = valor ya enmascarado (p. ej. ****abcd)
 LARGO_MINIMO_ASIGNADO = 12
 EXCLUIR_SIEMPRE = {"scripts/escaner_secretos.py"}  # su propio código describe los patrones
 
@@ -52,8 +56,8 @@ def archivos_versionados(raiz: Path) -> list[Path]:
     """Archivos rastreados y nuevos no ignorados; incluye cambios aún sin commit."""
     try:
         salida = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=raiz, capture_output=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return []
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError("No se pudo enumerar archivos con git ls-files") from exc
     return [raiz / n for n in salida.decode("utf-8", "replace").split("\0") if n]
 
 

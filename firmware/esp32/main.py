@@ -40,37 +40,44 @@ def conectar_ethernet():
     return _esperar_enlace(nic, 50)
 
 
-def _esperar_enlace(nic, intentos):
+def _esperar_enlace(nic, intentos, wdt=None):
     for _ in range(intentos):
+        if wdt:
+            wdt.feed()
         if nic.isconnected():
             return nic
         time.sleep_ms(200)
     return nic
 
 
-def reconectar(nic):
+def reconectar(nic, wdt=None):
     """Reinicia la interfaz Ethernet. Mientras no haya enlace, el portón no abre."""
     log("reconectando Ethernet")
     nic.active(False)
     time.sleep_ms(500)
+    if wdt:
+        wdt.feed()
     nic.active(True)
-    _esperar_enlace(nic, 25)
+    nic.ifconfig(config.IP)
+    _esperar_enlace(nic, 25, wdt=wdt)
     log("Ethernet %s" % ("conectada" if nic.isconnected() else "sin enlace"))
 
 
 def sincronizar_ntp(nic):
     """Sincroniza el reloj del RTC por NTP. Esencial para TLS/HTTPS."""
     if not getattr(config, "SINCRONIZAR_NTP", True):
-        return
+        return True
     if nic is None or not nic.isconnected():
-        return
+        return False
     try:
         import ntptime
         ntptime.host = getattr(config, "NTP_HOST", "pool.ntp.org")
         ntptime.settime()
         log("reloj RTC sincronizado vía NTP (%s)" % ntptime.host)
+        return True
     except Exception as e:
         log("aviso NTP: %s (si usa HTTPS, verifique conectividad saliente para validar certificados)" % e)
+        return False
 
 
 def abrir():
@@ -82,39 +89,58 @@ def abrir():
     relay.value(0)
 
 
-def enviar(token, tipo):
-    """Devuelve el código HTTP de la respuesta, o None si no hubo respuesta (sin red o tiempo agotado)."""
+def _post_http(url, data, headers, timeout_s):
+    try:
+        return urequests.post(url, data=data, headers=headers, timeout=timeout_s)
+    except TypeError:
+        import socket
+        socket.setdefaulttimeout(timeout_s)
+        return urequests.post(url, data=data, headers=headers)
+
+
+def enviar(token, tipo, wdt=None):
+    """Devuelve (codigo_http, abrir_autorizado) fail-closed."""
     cuerpo = {"edificio_id": config.EDIFICIO_ID, "token_acceso": token, "punto": config.PUNTO}
     if tipo:
         cuerpo["tipo"] = tipo
     if config.DIRECCION:
         cuerpo["direccion"] = config.DIRECCION
     if config.SIMULAR:
-        codigo = 200 if token in config.SIMULAR_ACEPTADOS else 403
+        aceptado = token in config.SIMULAR_ACEPTADOS
+        codigo = 200 if aceptado else 403
         log("SIMULADO POST validar-acceso %s -> %d" % (_enmascarar(token), codigo))
-        return codigo
-    url = "%s/api/v1/%s/validar-acceso" % (config.API_BASE, config.EDIFICIO_ID)
+        return codigo, aceptado
+    api_base = str(config.API_BASE or "").rstrip("/")
+    url = "%s/api/v1/%s/validar-acceso" % (api_base, config.EDIFICIO_ID)
     headers = {"Content-Type": "application/json", "X-Device-Key": config.DEVICE_KEY}
+    timeout_s = getattr(config, "TIMEOUT_HTTP_S", 3)
     for intento in range(1 + config.REINTENTOS):
+        if wdt:
+            wdt.feed()
         resp = None
         try:
-            resp = urequests.post(url, data=ujson.dumps(cuerpo), headers=headers)
-            return resp.status_code
+            resp = _post_http(url, ujson.dumps(cuerpo), headers, timeout_s)
+            if resp.status_code != 200:
+                return resp.status_code, False
+            try:
+                datos = ujson.loads(resp.text)
+            except ValueError:
+                return 200, False
+            return 200, isinstance(datos, dict) and datos.get("abrir") is True
         except Exception as e:  # error de red: se reintenta; una respuesta 403 nunca se reintenta
             log("red, intento %d: %s" % (intento + 1, e))
             time.sleep_ms(config.REINTENTO_MS)
         finally:
             if resp:
                 resp.close()
-    return None
+    return None, False
 
 
 def main():
     if config.DEVICE_KEY is None and not config.SIMULAR:
         raise RuntimeError("falta DEVICE_KEY: crear config_local.py a partir de config_local.example.py")
     nic = None if config.SIMULAR else conectar_ethernet()
-    if nic is not None and nic.isconnected():
-        sincronizar_ntp(nic)
+    ntp_ok = sincronizar_ntp(nic) if nic is not None else True
     lector = LectorSimulado(config.SIMULAR_CODIGOS) if config.SIMULAR else crear_lector()
     wdt = None if config.SIMULAR else machine.WDT(timeout=config.WATCHDOG_MS)
     log("listo: lector=%s punto=%s direccion=%s simulado=%s" % (
@@ -128,7 +154,9 @@ def main():
         if nic is not None and (ultimo_chequeo is None or time.ticks_diff(ahora_chk, ultimo_chequeo) >= 5000):
             ultimo_chequeo = ahora_chk
             if not nic.isconnected():
-                reconectar(nic)
+                reconectar(nic, wdt=wdt)
+            if nic.isconnected() and not ntp_ok:
+                ntp_ok = sincronizar_ntp(nic)
         lectura = lector.leer()
         if lectura is None:
             time.sleep_ms(50)
@@ -142,19 +170,20 @@ def main():
         if nic is not None and not nic.isconnected():
             log("sin red: no se abre")
             continue
-        codigo = enviar(token, tipo)
-        if codigo == 200:
+        codigo, autorizado = enviar(token, tipo, wdt=wdt)
+        if autorizado:
             log("ABRE %s" % _enmascarar(token))
             abrir()
         elif codigo is None:
             log("sin respuesta del servidor: no se abre %s" % _enmascarar(token))
         else:
-            log("no abre %s: HTTP %d" % (_enmascarar(token), codigo))
+            log("no abre %s: HTTP %d (abrir=false)" % (_enmascarar(token), codigo))
 
 
-try:
-    main()
-except Exception as e:  # fallo irrecuperable: reiniciar tras una pausa
-    log("fatal: %s" % e)
-    time.sleep(5)
-    machine.reset()
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # fallo irrecuperable: reiniciar tras una pausa
+        log("fatal: %s" % e)
+        time.sleep(5)
+        machine.reset()

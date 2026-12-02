@@ -8,8 +8,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.security import hash_clave_dispositivo, hash_password
 
-PW_DEFAULT = "Admin2026!"
-
 EDIFICIOS = [
     {
         "id": "edificio_1",
@@ -75,7 +73,8 @@ def main(argv=None):
     lines.append("-- ==========================================================================\n")
     lines.append("BEGIN;\n")
 
-    pw_hash = hash_password(PW_DEFAULT)
+    pw_inicial = os.getenv("SEED_ADMIN_PASSWORD") or secrets.token_urlsafe(14)
+    pw_hash = hash_password(pw_inicial)
 
     for ed in EDIFICIOS:
         eid = ed["id"]
@@ -89,7 +88,7 @@ def main(argv=None):
 
         # Departamentos
         for dep in DEPARTAMENTOS:
-            codigo = f"CC-{eid.upper()}-{dep}"
+            codigo = f"CC-{eid.replace('_', '').upper()}-{dep}"
             lines.append(
                 f"INSERT INTO unidades (edificio_id, numero, coeficiente, codigo_cobro, estacionamientos) "
                 f"VALUES ('{eid}', '{dep}', {COEF}, '{codigo}', 1);"
@@ -119,7 +118,7 @@ def main(argv=None):
     print(f"SQL generado exitosamente en: {out_file}")
     print("\nRESUMEN DE CREDENCIALES CONFIGURADAS:")
     print("------------------------------------------------------------------------")
-    print(f"Contraseña común para todos los usuarios creados: {PW_DEFAULT}")
+    print(f"Contraseña inicial para los administradores creados: {pw_inicial}")
     print("\nSuperadmin Global:")
     print("  Email: superadmin@edificios.cl")
     print("  Edificio: edificio_1")

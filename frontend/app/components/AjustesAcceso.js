@@ -27,11 +27,11 @@ function ClaveLectores({ api }) {
         <div role="status" className="aviso ok">
           <p>Nueva clave (se muestra una sola vez; cópiela ahora):</p>
           <p><code className="clave-visible">{clave}</code></p>
-          <button type="button" className="btn sec" onClick={() => navigator.clipboard?.writeText(clave)}>Copiar</button>{" "}
+          <button type="button" className="btn sec" onClick={() => navigator.clipboard?.writeText(clave).catch(() => {})}>Copiar</button>{" "}
           <button type="button" className="btn sec" onClick={() => setClave(null)}>Ya la guardé</button>
         </div>
       ) : confirmar ? (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar cambio de clave">
+        <div className="aviso err" role="alertdialog" aria-label="Confirmar cambio de clave" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
           <p>Los lectores dejarán de abrir hasta que les cargue la clave nueva. ¿Continuar?</p>
           <button type="button" className="btn" disabled={busy} onClick={rotar}>Sí, generar clave nueva</button>{" "}
           <button type="button" className="btn sec" onClick={() => setConfirmar(false)}>Cancelar</button>
@@ -39,7 +39,7 @@ function ClaveLectores({ api }) {
       ) : (
         <button type="button" className="btn sec" onClick={() => setConfirmar(true)}>Generar clave nueva</button>
       )}
-      {msg && <p role="status" className="aviso err">{msg}</p>}
+      {msg && <p role="alert" className="aviso err">{msg}</p>}
     </section>
   );
 }
@@ -50,27 +50,35 @@ export default function AjustesAcceso({ api }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => { api.ajustesAcceso().then(setA).catch((e) => setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { api.ajustesAcceso().then(setA).catch((e) => setMsg({ ok: false, t: mensajeError(e) })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!a) return <p className="vacio">Cargando ajustes…</p>;
-  const set = (k) => (e) => setA({ ...a, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? Number(e.target.value) : e.target.value });
+  if (!a) return msg ? <p role="alert" className="aviso err">{msg.t}</p> : <p className="vacio">Cargando ajustes…</p>;
+  const set = (k) => (e) => {
+    const v = e.target.type === "checkbox" ? e.target.checked
+      : e.target.type === "number" ? (e.target.value === "" ? "" : Number(e.target.value))
+        : e.target.value;
+    setA({ ...a, [k]: v });
+  };
 
   const guardar = async (e) => {
     e.preventDefault();
     const err = {};
-    if (!(a.ventana_coincidencia_s >= 1 && a.ventana_coincidencia_s <= 120)) err.ventana_coincidencia_s = "Entre 1 y 120 segundos.";
-    if (!(a.antirrebote_s >= 0 && a.antirrebote_s <= 60)) err.antirrebote_s = "Entre 0 y 60 segundos (0 = sin antirrebote).";
-    if (!(a.umbral_confianza_patente >= 0 && a.umbral_confianza_patente <= 1)) err.umbral_confianza_patente = "Entre 0 y 1 (por ejemplo 0,85).";
+    const vCoinc = a.ventana_coincidencia_s;
+    const vReb = a.antirrebote_s;
+    const vUmbral = a.umbral_confianza_patente;
+    if (!Number.isInteger(vCoinc) || vCoinc < 1 || vCoinc > 120) err.ventana_coincidencia_s = "Entre 1 y 120 segundos.";
+    if (!Number.isInteger(vReb) || vReb < 0 || vReb > 60) err.antirrebote_s = "Entre 0 y 60 segundos (0 = sin antirrebote).";
+    if (!Number.isFinite(vUmbral) || vUmbral < 0 || vUmbral > 1) err.umbral_confianza_patente = "Entre 0 y 1 (por ejemplo 0,85).";
     setErrores(err);
     if (Object.keys(err).length) { setMsg({ ok: false, t: "Revisa los valores marcados." }); return; }
     setBusy(true); setMsg(null);
     try {
       setA(await api.guardarAjustes({
-        modo_acceso: a.modo_acceso, ventana_coincidencia_s: a.ventana_coincidencia_s, antirrebote_s: a.antirrebote_s,
-        anti_passback: a.anti_passback, umbral_confianza_patente: a.umbral_confianza_patente,
+        modo_acceso: a.modo_acceso, ventana_coincidencia_s: vCoinc, antirrebote_s: vReb,
+        anti_passback: a.anti_passback, umbral_confianza_patente: vUmbral,
       }));
       setMsg({ ok: true, t: "Ajustes guardados. Rigen desde la próxima lectura." });
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     setBusy(false);
   };
 
@@ -93,21 +101,21 @@ export default function AjustesAcceso({ api }) {
       <div className="grilla-form">
         <div className="campo">
           <label htmlFor="aj-ventana">Ventana de coincidencia (segundos)</label>
-          <input id="aj-ventana" type="number" min="1" max="120" value={a.ventana_coincidencia_s} onChange={set("ventana_coincidencia_s")} aria-invalid={!!errores.ventana_coincidencia_s} aria-describedby="aj-ventana-ayuda" />
+          <input id="aj-ventana" type="number" min="1" max="120" value={a.ventana_coincidencia_s} onChange={set("ventana_coincidencia_s")} aria-invalid={!!errores.ventana_coincidencia_s} aria-describedby={errores.ventana_coincidencia_s ? "aj-ventana-err" : "aj-ventana-ayuda"} />
           <span className="ayuda" id="aj-ventana-ayuda">Tiempo máximo entre el sticker y la patente en modo "sticker y patente". Por defecto 10 s.</span>
-          {errores.ventana_coincidencia_s && <span className="error-campo">{errores.ventana_coincidencia_s}</span>}
+          {errores.ventana_coincidencia_s && <span id="aj-ventana-err" className="error-campo">{errores.ventana_coincidencia_s}</span>}
         </div>
         <div className="campo">
           <label htmlFor="aj-rebote">Antirrebote (segundos)</label>
-          <input id="aj-rebote" type="number" min="0" max="60" value={a.antirrebote_s} onChange={set("antirrebote_s")} aria-invalid={!!errores.antirrebote_s} aria-describedby="aj-rebote-ayuda" />
+          <input id="aj-rebote" type="number" min="0" max="60" value={a.antirrebote_s} onChange={set("antirrebote_s")} aria-invalid={!!errores.antirrebote_s} aria-describedby={errores.antirrebote_s ? "aj-rebote-err" : "aj-rebote-ayuda"} />
           <span className="ayuda" id="aj-rebote-ayuda">Ignora la misma credencial repetida en este tiempo. Por defecto 3 s.</span>
-          {errores.antirrebote_s && <span className="error-campo">{errores.antirrebote_s}</span>}
+          {errores.antirrebote_s && <span id="aj-rebote-err" className="error-campo">{errores.antirrebote_s}</span>}
         </div>
         <div className="campo">
           <label htmlFor="aj-umbral">Confianza mínima de la patente</label>
-          <input id="aj-umbral" type="number" step="0.05" min="0" max="1" value={a.umbral_confianza_patente} onChange={set("umbral_confianza_patente")} aria-invalid={!!errores.umbral_confianza_patente} aria-describedby="aj-umbral-ayuda" />
+          <input id="aj-umbral" type="number" step="0.05" min="0" max="1" value={a.umbral_confianza_patente} onChange={set("umbral_confianza_patente")} aria-invalid={!!errores.umbral_confianza_patente} aria-describedby={errores.umbral_confianza_patente ? "aj-umbral-err" : "aj-umbral-ayuda"} />
           <span className="ayuda" id="aj-umbral-ayuda">Lecturas de cámara por debajo de este valor no abren. Por defecto 0,85.</span>
-          {errores.umbral_confianza_patente && <span className="error-campo">{errores.umbral_confianza_patente}</span>}
+          {errores.umbral_confianza_patente && <span id="aj-umbral-err" className="error-campo">{errores.umbral_confianza_patente}</span>}
         </div>
         <label className="chk">
           <input type="checkbox" checked={a.anti_passback} onChange={set("anti_passback")} aria-describedby="aj-ap-ayuda" />
@@ -116,7 +124,7 @@ export default function AjustesAcceso({ api }) {
         <p className="ayuda" id="aj-ap-ayuda">Sólo funciona si el lector informa la dirección (entrada o salida). Impide entrar dos veces seguidas sin salir.</p>
       </div>
       <div className="acciones"><button className="btn" disabled={busy}>Guardar ajustes</button></div>
-      {msg && <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
+      {msg && <p role={msg.ok ? "status" : "alert"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
     </form>
     <ClaveLectores api={api} />
     </>

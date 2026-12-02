@@ -14,6 +14,7 @@ export function pisoDe(numero) {
 }
 
 export default function Fachada({ data, filtro, seleccionada, onSelect }) {
+  if (!data.unidades.length) return <p className="vacio">Este edificio aún no tiene departamentos cargados.</p>;
   const pisos = new Map();
   data.unidades.forEach((u) => {
     const p = pisoDe(u.numero);
@@ -21,9 +22,11 @@ export default function Fachada({ data, filtro, seleccionada, onSelect }) {
     pisos.get(p).push(u);
   });
   const orden = [...pisos.keys()].sort((a, b) => b - a);
-  const cols = Math.max(...[...pisos.values()].map((x) => x.length));
+  const cols = Math.max(1, ...[...pisos.values()].map((x) => x.length));
   const ed = data.edificio;
-  const libres = ed.cupos_visitas - ed.cupos_ocupados;
+  const cuposTotales = Math.max(0, ed.cupos_visitas || 0);
+  const libres = Math.max(0, cuposTotales - (ed.cupos_ocupados || 0));
+  const puedeVerDeuda = data.unidades.some((x) => x.vencida != null);
   return (
     <div className="fachada-wrap">
       <div className="fachada" style={{ "--cols": cols }}>
@@ -33,13 +36,14 @@ export default function Fachada({ data, filtro, seleccionada, onSelect }) {
         {orden.map((p) => (
           <div className="piso" role="row" key={p}>
             <span className="piso-n" aria-hidden="true">{p}</span>
-            {pisos.get(p).sort((a, b) => a.numero.localeCompare(b.numero)).map((u) => {
+            {pisos.get(p).sort((a, b) => a.numero.localeCompare(b.numero, "es", { numeric: true })).map((u) => {
               const est = estadoUnidad(u);
               const apagada = filtro && filtro !== est;
               return (
-                <button key={u.id} role="gridcell" className={`ventana ${est} ${apagada ? "apagada" : ""} ${seleccionada === u.id ? "sel" : ""}`}
+                <button key={u.id} type="button" role="gridcell" className={`ventana ${est} ${apagada ? "apagada" : ""} ${seleccionada === u.id ? "sel" : ""}`}
+                  aria-selected={seleccionada === u.id}
                   onClick={() => onSelect(u.id)}
-                  aria-label={`Departamento ${u.numero}: ${est === "persiana" ? "deuda vencida " + clp(u.vencida) : est === "encendida" ? "visita en el edificio" : est === "vacia" ? "sin residentes" : "al día"}${u.encomiendas ? `, ${u.encomiendas} encomienda(s) por retirar` : ""}`}>
+                  aria-label={`Departamento ${u.numero}: ${est === "persiana" ? "deuda vencida " + clp(u.vencida) : est === "encendida" ? "visita en el edificio" : est === "vacia" ? "sin residentes" : u.vencida == null ? "sin novedad" : "al día"}${u.encomiendas ? `, ${u.encomiendas} encomienda(s) por retirar` : ""}`}>
                   <span className="num">{u.numero}</span>
                   {u.encomiendas > 0 && <span className="paq" title={`${u.encomiendas} encomienda(s) por retirar`}><Icono n="paquete" size={13} /></span>}
                   {u.vehiculos.length > 0 && <span className="autos" aria-hidden="true">{"▪".repeat(u.vehiculos.length)}</span>}
@@ -51,16 +55,16 @@ export default function Fachada({ data, filtro, seleccionada, onSelect }) {
         </div>
         <div className="zocalo" role="group" aria-label="Portón y estacionamientos de visitas">
           <div className="porton" aria-hidden="true"><span /><span /></div>
-          <div className="bahias" title={`${libres} de ${ed.cupos_visitas} cupos de visita libres`}>
-            {Array.from({ length: ed.cupos_visitas }, (_, i) => (
+          <div className="bahias" title={`${libres} de ${cuposTotales} cupos de visita libres`}>
+            {Array.from({ length: Math.min(cuposTotales, 30) }, (_, i) => (
               <span key={i} className={i < ed.cupos_ocupados ? "bahia ocupada" : "bahia"} />
             ))}
-            <em>{libres} de {ed.cupos_visitas} cupos libres</em>
+            <em>{libres} de {cuposTotales} cupos libres</em>
           </div>
         </div>
       </div>
       <ul className="leyenda">
-        {[["clara", "Al día"], ["persiana", "Deuda vencida"], ["encendida", "Visita adentro"], ["vacia", "Sin residentes"]].map(([k, t]) => (
+        {[["clara", puedeVerDeuda ? "Al día" : "Normal"], ...(puedeVerDeuda ? [["persiana", "Deuda vencida"]] : []), ["encendida", "Visita adentro"], ["vacia", "Sin residentes"]].map(([k, t]) => (
           <li key={k}><i className={`ventana-mini ${k}`} />{t}</li>
         ))}
       </ul>

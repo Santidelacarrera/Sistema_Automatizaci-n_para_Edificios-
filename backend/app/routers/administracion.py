@@ -5,9 +5,9 @@ aquí sólo se traducen a códigos HTTP: 422 dato inválido, 409 duplicado o con
 """
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 import secrets
@@ -22,6 +22,7 @@ from ..schemas import (AjustesAccesoIn, PruebaAlcanceIn, ReglaIn, ReglaPatch, Re
 from ..security import Principal, hash_clave_dispositivo, require_roles, tenant_of, verify_password
 from ..services import administracion, privacidad
 from ..services.administracion import AdminError
+from ..services.transactions import bloquear_edificio
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["administracion"])
 Admin = Annotated[Principal, Depends(require_roles(Rol.admin))]
@@ -282,6 +283,7 @@ def listar_reglas(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
 @router.post("/reglas", status_code=201)
 def crear_regla(edificio_id: str, body: ReglaIn, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     try:
         r = administracion.validar_y_guardar_regla(db, ed, None, body.model_dump())
     except AdminError as e:
@@ -293,6 +295,7 @@ def crear_regla(edificio_id: str, body: ReglaIn, user: Admin, db: Session = Depe
 @router.patch("/reglas/{regla_id}")
 def editar_regla(edificio_id: str, regla_id: int, body: ReglaPatch, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     r = db.get(Regla, regla_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Regla no existe")
@@ -322,6 +325,8 @@ def datos_personales(edificio_id: str, residente_id: int, user: Admin, db: Sessi
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")
+    if r.rol == Rol.superadmin and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Permisos insuficientes")
     db.add(Evento(edificio_id=ed.id, tipo="privacidad.exportacion", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
     return privacidad.exportar(db, r)
@@ -349,8 +354,12 @@ class MfaResetIn(BaseModel):
 
 
 @router.post("/residentes/{residente_id}/mfa/reset")
-def resetear_mfa_residente(edificio_id: str, residente_id: int, body: MfaResetIn, user: Admin, db: Session = Depends(get_db)):
+def resetear_mfa_residente(
+    edificio_id: str, residente_id: int, body: MfaResetIn, request: Request, user: Admin, db: Session = Depends(get_db),
+):
     """Resetea el segundo factor (TOTP) de un usuario tras verificar contraseña del administrador."""
+    from ..models import IntentoLogin
+    from .auth import _bloqueado, _ip
     ed = _ed(db, user, edificio_id)
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
@@ -358,8 +367,17 @@ def resetear_mfa_residente(edificio_id: str, residente_id: int, body: MfaResetIn
     if r.rol == Rol.superadmin and user.rol != Rol.superadmin:
         raise HTTPException(403, "Permisos insuficientes")
     actor = db.get(Residente, user.residente_id)
-    if not actor or not verify_password(body.password, actor.password_hash):
+    ip = _ip(request)
+    clave_rst = f"mfa_reset:{user.residente_id}"
+    espera = _bloqueado(db, clave_rst, ip)
+    if espera:
+        raise HTTPException(429, f"Demasiados intentos fallidos. Intente en {espera} minuto(s).",
+                            headers={"Retry-After": str(espera * 60)})
+    if not actor or not actor.password_hash or not verify_password(body.password, actor.password_hash):
+        db.add(IntentoLogin(clave=clave_rst, ip=ip, exitoso=False))
+        db.commit()
         raise HTTPException(401, "Confirme su contraseña para resetear el segundo factor")
+    db.execute(delete(IntentoLogin).where(IntentoLogin.clave == clave_rst, IntentoLogin.exitoso.is_(False)))
     factor = db.get(SegundoFactor, r.id)
     if factor:
         db.delete(factor)

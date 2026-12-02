@@ -13,6 +13,11 @@ log = logging.getLogger(__name__)
 
 celery = Celery("edificios", broker=settings.redis_url, backend=settings.redis_url)
 celery.conf.task_always_eager = settings.celery_eager
+celery.conf.task_soft_time_limit = 120
+celery.conf.task_time_limit = 180
+celery.conf.task_ignore_result = True
+celery.conf.task_acks_late = True
+celery.conf.worker_prefetch_multiplier = 1
 celery.conf.beat_schedule = {
     "entregar-outbox": {"task": "app.tasks.entregar_outbox", "schedule": 30.0},
     "automatizaciones": {"task": "app.tasks.automatizaciones", "schedule": 3600.0},
@@ -23,11 +28,8 @@ celery.conf.beat_schedule = {
 
 @celery.task(name="app.tasks.entregar_outbox")
 def entregar_outbox():
-    from .services.notifications import procesar
-    with SessionLocal() as db:
-        res = procesar(db)
-        db.commit()
-        return res
+    from .services.notifications import procesar_desacoplado
+    return procesar_desacoplado(SessionLocal)
 
 
 @celery.task(name="app.tasks.automatizaciones")
@@ -72,30 +74,54 @@ def enviar_email(self, destino: str, asunto: str, html: str) -> dict:
 def enviar_gastos_comunes(edificio_id: str, periodo: str) -> int:
     """Encola un correo por residente con su cargo del periodo."""
     from sqlalchemy import func, select
-    n = 0
+    pendientes = []
     with SessionLocal() as db:
         ed = db.get(Edificio, edificio_id)
         if not ed or not ed.activo:
             return 0
-        for u in db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id)):
-            cargos = db.execute(select(func.sum(Cargo.monto), func.max(Cargo.vencimiento)).where(
-                Cargo.unidad_id == u.id, Cargo.periodo == periodo)).one()
-            if not cargos[0]:
+        totales = {
+            uid: (monto, venc)
+            for uid, monto, venc in db.execute(
+                select(Cargo.unidad_id, func.sum(Cargo.monto), func.max(Cargo.vencimiento))
+                .where(
+                    Cargo.edificio_id == edificio_id,
+                    Cargo.periodo == periodo,
+                    (Cargo.categoria != "reserva") | (Cargo.saldo > 0),
+                )
+                .group_by(Cargo.unidad_id)
+            ).all()
+            if monto
+        }
+        if not totales:
+            return 0
+        asunto = f"Gastos comunes {periodo} — {ed.nombre}"
+        rows = db.execute(
+            select(Unidad.id, Unidad.numero, Unidad.codigo_cobro, Residente.nombre, Residente.email)
+            .join(Residente, Residente.unidad_id == Unidad.id)
+            .where(
+                Unidad.edificio_id == edificio_id,
+                Residente.edificio_id == edificio_id,
+                Residente.email != "",
+                Residente.activo.is_(True),
+            )
+        ).all()
+        for uid, numero, codigo_cobro, nom_res, mail_res in rows:
+            if uid not in totales:
                 continue
-            for r in db.scalars(select(Residente).where(Residente.unidad_id == u.id, Residente.email != "",
-                                                        Residente.activo.is_(True))):
-                html = email.render(email.PLANTILLA_GASTO_COMUN, edificio=ed.nombre, periodo=periodo,
-                                    nombre=r.nombre, unidad=u.numero, monto=f"${float(cargos[0]):,.0f}",
-                                    vencimiento=cargos[1], codigo_cobro=u.codigo_cobro)
-                enviar_email.delay(r.email, f"Gastos comunes {periodo} — {ed.nombre}", html)
-                n += 1
-    return n
+            monto, venc = totales[uid]
+            html = email.render(email.PLANTILLA_GASTO_COMUN, edificio=ed.nombre, periodo=periodo,
+                                nombre=nom_res, unidad=numero, monto=f"${float(monto):,.0f}",
+                                vencimiento=venc or "Sin fecha", codigo_cobro=codigo_cobro)
+            pendientes.append((mail_res, asunto, html))
+    for mail_res, asunto, html in pendientes:
+        enviar_email.delay(mail_res, asunto, html)
+    return len(pendientes)
 
 
 @celery.task(name="app.tasks.enviar_circular")
 def enviar_circular(edificio_id: str, asunto: str, cuerpo_html: str) -> int:
     from sqlalchemy import select
-    n = 0
+    pendientes = []
     with SessionLocal() as db:
         ed = db.get(Edificio, edificio_id)
         if not ed or not ed.activo:
@@ -104,9 +130,10 @@ def enviar_circular(edificio_id: str, asunto: str, cuerpo_html: str) -> int:
                                                     Residente.email != "", Residente.activo.is_(True))):
             html = email.render(email.PLANTILLA_CIRCULAR, edificio=ed.nombre, asunto=asunto,
                                 nombre=r.nombre, cuerpo=cuerpo_html)
-            enviar_email.delay(r.email, asunto, html)
-            n += 1
-    return n
+            pendientes.append((r.email, asunto, html))
+    for mail_res, asu, html in pendientes:
+        enviar_email.delay(mail_res, asu, html)
+    return len(pendientes)
 
 
 @celery.task(name="app.tasks.purgar_datos")

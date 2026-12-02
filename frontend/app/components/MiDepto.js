@@ -2,8 +2,16 @@
 import Operaciones from "./Operaciones";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clp } from "../../lib/api";
+import { mensajeError } from "../../lib/validar";
 import { Confirmar, Estado, fh, hoyISO } from "./ui";
 import Icono from "./Icono";
+
+const safeUrl = (u) => {
+  try {
+    const p = new URL(u, typeof window !== "undefined" ? window.location.origin : "https://localhost");
+    return p.protocol === "https:" || p.protocol === "http:" ? p.href : null;
+  } catch { return null; }
+};
 
 const DESGLOSE = [["cuota_base", "Cuota base, según su alícuota"], ["agua", "Agua caliente y calefacción"], ["fondo_reserva", "Aporte al fondo de reserva"], ["intereses_multas", "Intereses y multas"], ["otros", "Otros cargos (reservas)"]];
 const ETIQUETAS_PASARELA = { transbank: "Webpay (Transbank)", mercadopago: "Mercado Pago", khipu: "Khipu", sandbox: "Sandbox" };
@@ -13,24 +21,50 @@ function Visitas({ api, d, recargar, unidadId }) {
   const [f, setF] = useState(vacio);
   const [cupos, setCupos] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
   const [qr, setQr] = useState({}); // id -> object URL
   const [wa, setWa] = useState(null); // visita cuyo pase se está enviando
   const [tel, setTel] = useState("");
   const urls = useRef([]);
-  useEffect(() => { api.cupos().then(setCupos).catch(() => {}); return () => urls.current.forEach(URL.revokeObjectURL); }, [api.cupos, d.visitas_activas.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  useEffect(() => {
+    apiRef.current.cupos().then(setCupos).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+  }, [d.visitas_activas.length]);
+  useEffect(() => () => { urls.current.forEach(URL.revokeObjectURL); }, []);
 
   const crear = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault();
+    if (busy) return;
+    if (f.desde && f.hasta && new Date(f.hasta) <= new Date(f.desde)) {
+      setMsg({ ok: false, t: "La fecha de término debe ser posterior a la de inicio." });
+      return;
+    }
+    setBusy(true); setMsg(null);
     try { await api.reservarVisita({ ...f, unidad_id: unidadId, desde: f.desde, hasta: f.hasta }); setF(vacio); setMsg({ ok: true, t: "Pase creado. Envíelo a su visita por WhatsApp." }); await recargar(); }
-    catch (x) { setMsg({ ok: false, t: typeof x.detail === "string" ? x.detail : x.message }); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const verQr = async (id) => {
-    if (qr[id] !== undefined) { setQr((q) => { const n = { ...q }; delete n[id]; return n; }); return; }
-    try { const u = await api.qrVisita(id); if (u) urls.current.push(u); setQr((q) => ({ ...q, [id]: u })); } catch (x) { setMsg({ ok: false, t: x.message }); }
+    if (qr[id] !== undefined) {
+      if (qr[id]) { URL.revokeObjectURL(qr[id]); urls.current = urls.current.filter((x) => x !== qr[id]); }
+      setQr((q) => { const n = { ...q }; delete n[id]; return n; });
+      return;
+    }
+    try { const u = await api.qrVisita(id); if (u) urls.current.push(u); setQr((q) => ({ ...q, [id]: u })); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
   };
   const enviar = async () => {
-    try { const r = await api.compartirVisita(wa.id, tel); window.open(r.url, "_blank", "noopener"); setWa(null); setTel(""); }
-    catch (x) { setMsg({ ok: false, t: x.message }); }
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await api.compartirVisita(wa.id, tel);
+      const url = safeUrl(r?.url);
+      if (!url) throw new Error("Enlace de WhatsApp inválido.");
+      window.open(url, "_blank", "noopener,noreferrer");
+      setWa(null); setTel("");
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   return (
     <section aria-labelledby="h-vis">
@@ -42,7 +76,7 @@ function Visitas({ api, d, recargar, unidadId }) {
         <label>Hasta<input type="datetime-local" value={f.hasta} min={f.desde} onChange={(e) => setF({ ...f, hasta: e.target.value })} required /></label>
         <label>Patente<input value={f.patente} onChange={(e) => setF({ ...f, patente: e.target.value.toUpperCase() })} maxLength={8} placeholder="BBCD12" disabled={!f.usa_estacionamiento} /></label>
         <label className="chk"><input type="checkbox" checked={f.usa_estacionamiento} onChange={(e) => setF({ ...f, usa_estacionamiento: e.target.checked })} />Llega en auto y necesita estacionamiento</label>
-        <button className="btn">Crear pase</button>
+        <button className="btn" disabled={busy}>Crear pase</button>
       </form>
       <Estado msg={msg} />
       {d.visitas_activas.length === 0 ? <p className="vacio">No tiene pases vigentes. Cree uno arriba y envíelo por WhatsApp.</p> : (
@@ -50,13 +84,13 @@ function Visitas({ api, d, recargar, unidadId }) {
           <li key={v.id}>
             <div className="items-cab"><b>{v.nombre}</b><span>{v.patente && <code>{v.patente}</code>}</span><time>{fh(v.desde)} a {fh(v.hasta)}</time></div>
             <div className="acc">
-              <button className="mini con-icono" onClick={() => { setWa(v); setTel(""); }}><Icono n="whatsapp" />Enviar por WhatsApp</button>
+              <button className="mini con-icono" disabled={busy} onClick={() => { setWa(v); setTel(""); }}><Icono n="whatsapp" />Enviar por WhatsApp</button>
               <button className="mini" onClick={() => verQr(v.id)}>{qr[v.id] !== undefined ? "Ocultar código QR" : "Ver código QR"}</button>
             </div>
             {qr[v.id] ? <img className="qr" src={qr[v.id]} alt={`Código QR del pase de ${v.nombre}`} width="160" height="160" /> : qr[v.id] === null ? <p className="nota">El código QR se muestra al conectar con el servidor.</p> : null}
           </li>))}</ul>)}
       {wa && (
-        <Confirmar pregunta={`WhatsApp de ${wa.nombre} (opcional):`} etiqueta="Abrir WhatsApp" onConfirmar={enviar} onCancelar={() => setWa(null)}>
+        <Confirmar pregunta={`WhatsApp de ${wa.nombre} (opcional):`} etiqueta="Abrir WhatsApp" deshabilitado={busy} onConfirmar={enviar} onCancelar={() => setWa(null)}>
           <input aria-label="Teléfono de la visita" type="tel" inputMode="tel" value={tel} onChange={(e) => setTel(e.target.value)} placeholder="+56 9 1234 5678" autoFocus />
         </Confirmar>)}
     </section>
@@ -68,7 +102,8 @@ function Reservar({ api, recargar, unidadId }) {
   const [f, setF] = useState({ espacio_id: "", fecha: hoyISO(), desde: "", hasta: "", asistentes: "" });
   const [dia, setDia] = useState(null);
   const [msg, setMsg] = useState(null);
-  useEffect(() => { api.espaciosComunes().then(setEspacios).catch(() => {}); }, [api.espaciosComunes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.espaciosComunes().then(setEspacios).catch((x) => setMsg({ ok: false, t: mensajeError(x) })); }, [api.espaciosComunes]); // eslint-disable-line react-hooks/exhaustive-deps
   const esp = espacios.find((e) => String(e.id) === String(f.espacio_id));
   const cargarDia = useCallback(async () => {
     if (!f.espacio_id || !f.fecha) { setDia(null); return; }
@@ -77,14 +112,21 @@ function Reservar({ api, recargar, unidadId }) {
   useEffect(() => { cargarDia(); }, [cargarDia]);
 
   const reservar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault();
+    if (busy) return;
+    if (f.desde && f.hasta && f.hasta <= f.desde) {
+      setMsg({ ok: false, t: "La hora de término debe ser posterior a la hora de inicio." });
+      return;
+    }
+    setBusy(true); setMsg(null);
     try {
       const r = await api.reservarEspacio({ espacio_id: Number(f.espacio_id), unidad_id: unidadId, desde: `${f.fecha}T${f.desde}`, hasta: `${f.fecha}T${f.hasta}`, asistentes: Number(f.asistentes) || 0 });
       setMsg({ ok: true, t: r.tarifa > 0 ? `Reserva confirmada. Se cargaron ${clp(r.tarifa)} a su gasto común.` : "Reserva confirmada." });
       await Promise.all([cargarDia(), recargar()]);
-    } catch (x) { setMsg({ ok: false, t: x.detail?.motivos ? x.detail.motivos.join(" ") : x.message }); }
+    } catch (x) { setMsg({ ok: false, t: x.detail?.motivos ? x.detail.motivos.join(" ") : mensajeError(x) }); }
+    finally { setBusy(false); }
   };
-  if (espacios.length === 0) return null;
+  if (espacios.length === 0) return msg ? <Estado msg={msg} /> : null;
   return (
     <section aria-labelledby="h-res">
       <h3 id="h-res">Reservar un espacio común</h3>
@@ -94,9 +136,9 @@ function Reservar({ api, recargar, unidadId }) {
             <option value="">Elegir</option>{espacios.map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}</select></label>
         <label>Día<input type="date" min={hoyISO()} value={f.fecha} onChange={(e) => setF({ ...f, fecha: e.target.value })} required /></label>
         <label>Desde<input type="time" value={f.desde} onChange={(e) => setF({ ...f, desde: e.target.value })} required /></label>
-        <label>Hasta<input type="time" value={f.hasta} onChange={(e) => setF({ ...f, hasta: e.target.value })} required /></label>
+        <label>Hasta<input type="time" min={f.desde} value={f.hasta} onChange={(e) => setF({ ...f, hasta: e.target.value })} required /></label>
         <label>Personas<input type="number" min="1" max={esp?.aforo || 1000} value={f.asistentes} onChange={(e) => setF({ ...f, asistentes: e.target.value })} required /></label>
-        <button className="btn" disabled={!f.espacio_id}>Reservar</button>
+        <button className="btn" disabled={busy || !f.espacio_id}>Reservar</button>
       </form>
       {esp && <p className="nota">{esp.tarifa ? `Uso: ${clp(esp.tarifa)}, se suma al gasto común. ` : "Sin costo de uso. "}{esp.aforo ? `Máximo ${esp.aforo} personas. ` : ""}{esp.horario ? `Horario permitido: ${esp.horario.desde} a ${esp.horario.hasta}.` : ""}</p>}
       {dia && (dia.abierto === false ? <p className="vacio">Ese día el espacio no está disponible según el reglamento.</p> : dia.ocupadas.length === 0 ? <p className="nota">El {f.fecha.split("-").reverse().join("-")} está libre todo el día.</p> : (
@@ -120,7 +162,7 @@ function VisitasRecurrentes({ api, unidadId }) {
     try {
       const todas = await api.operar("GET", "/visitas-recurrentes");
       setLista(unidadId ? (todas || []).filter((x) => x.unidad_id === unidadId) : (todas || []));
-    } catch {}
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
   }, [unidadId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar(); }, [cargar]);
 
@@ -130,6 +172,10 @@ function VisitasRecurrentes({ api, unidadId }) {
 
   const crear = async (e) => {
     e.preventDefault(); if (busy) return;
+    if (f.hora_hasta <= f.hora_desde) {
+      setMsg({ ok: false, t: "La hora de término debe ser posterior a la hora de inicio." });
+      return;
+    }
     setBusy(true); setMsg(null);
     try {
       await api.operar("POST", "/visitas-recurrentes", {
@@ -143,7 +189,7 @@ function VisitasRecurrentes({ api, unidadId }) {
       setF({ nombre_visita: "", patente: "", hora_desde: "08:00", hora_hasta: "20:00", dias: [0, 2, 4] });
       setMsg({ ok: true, t: "Visita recurrente autorizada." });
       await cargar();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
@@ -154,7 +200,7 @@ function VisitasRecurrentes({ api, unidadId }) {
       await api.operar("DELETE", `/visitas-recurrentes/${id}`);
       setMsg({ ok: true, t: "Autorización recurrente revocada." });
       await cargar();
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
@@ -195,7 +241,7 @@ function MiPerfil({ api, onSalir }) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api.operar("GET", "/mi-perfil").then(setP).catch(() => {});
+    api.operar("GET", "/mi-perfil").then(setP).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const guardarDatos = async (e) => {
@@ -204,7 +250,7 @@ function MiPerfil({ api, onSalir }) {
     try {
       const r = await api.operar("PATCH", "/mi-perfil", { nombre: p.nombre, email: p.email, telefono: p.telefono });
       setP(r); setMsg({ ok: true, t: "Datos de contacto actualizados." });
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
@@ -216,11 +262,11 @@ function MiPerfil({ api, onSalir }) {
       setPw({ password_actual: "", password: "" });
       setMsg({ ok: true, t: "Contraseña actualizada. Por seguridad inicie sesión nuevamente." });
       setTimeout(() => onSalir(), 900);
-    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
-  if (!p) return null;
+  if (!p) return msg ? <Estado msg={msg} /> : null;
   return (
     <section aria-labelledby="h-perf">
       <h3 id="h-perf">Mi perfil y seguridad</h3>
@@ -248,17 +294,31 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
   const [msg, setMsg] = useState(null);
   const [provPago, setProvPago] = useState("");
   const [pagando, setPagando] = useState(false);
+  const [busyAviso, setBusyAviso] = useState(false);
+  const [descargando, setDescargando] = useState(false);
   const apiRef = useRef(api);
   apiRef.current = api;
+  const cargaSeq = useRef(0);
   const cargar = useCallback(async () => {
-    try { setD(await apiRef.current.miDepto(unidadId)); setErr(""); } catch (e) { if (e.status === 401) onSalir(); else setErr(e.message); }
+    const ticket = ++cargaSeq.current;
+    try {
+      const res = await apiRef.current.miDepto(unidadId);
+      if (ticket !== cargaSeq.current) return;
+      setD(res); setErr("");
+    } catch (e) {
+      if (ticket !== cargaSeq.current) return;
+      if (e.status === 401) onSalir(); else setErr(mensajeError(e));
+    }
   }, [unidadId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar(); const t = setInterval(cargar, 20000); return () => clearInterval(t); }, [cargar]);
 
   const avisar = async (e) => {
-    e.preventDefault(); setMsg(null);
+    e.preventDefault();
+    if (busyAviso) return;
+    setBusyAviso(true); setMsg(null);
     try { await api.avisarPago({ ...f, unidad_id: unidadId, monto: Number(f.monto) }); setF({ ...f, monto: "", nro_operacion: "" }); setMsg({ ok: true, t: "Aviso enviado. El administrador lo revisa y abona el pago." }); await cargar(); }
-    catch (x) { setMsg({ ok: false, t: x.message }); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusyAviso(false); }
   };
 
   if (!d) return <main className="cargando">{err || "Abriendo su departamento…"}</main>;
@@ -276,9 +336,11 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
         setMsg({ ok: true, t: `Pago en línea sandbox autorizado (${tx.orden_compra}).` });
         await cargar();
       } else if (tx.url_pago && typeof window !== "undefined") {
-        window.location.assign(tx.url_pago);
+        const destino = safeUrl(tx.url_pago);
+        if (!destino) throw new Error("URL de pasarela inválida.");
+        window.location.assign(destino);
       }
-    } catch (e) { setErr(e.message); }
+    } catch (e) { setErr(mensajeError(e)); }
     finally { setPagando(false); }
   };
   const contenido = (
@@ -291,7 +353,13 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
 
         <section aria-labelledby="h-cuenta">
           <h3 id="h-cuenta">Gastos comunes</h3>
-          {api.descargar && <button className="btn sec" onClick={async () => { try { await api.descargar(`/unidades/${d.unidad.id}/estado-cuenta.pdf`, "estado-cuenta.pdf"); } catch (e) { setErr(e.message); } }}>Descargar estado de cuenta PDF</button>}
+          {api.descargar && <button className="btn sec" disabled={descargando} onClick={async () => {
+            if (descargando) return;
+            setDescargando(true);
+            try { await api.descargar(`/unidades/${d.unidad.id}/estado-cuenta.pdf`, "estado-cuenta.pdf"); }
+            catch (e) { setErr(mensajeError(e)); }
+            finally { setDescargando(false); }
+          }}>Descargar estado de cuenta PDF</button>}
           {c.saldo_favor > 0 && <p className="estado-ok">Saldo a favor: {clp(c.saldo_favor)}. Se aplicará a sus próximos gastos comunes.</p>}
           {c.deuda === 0 ? <p className="vacio">No tiene cargos pendientes.</p> : (
             <table className="tabla"><tbody>
@@ -313,7 +381,7 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
             <label>Banco<input value={f.banco} onChange={(e) => setF({ ...f, banco: e.target.value })} minLength={2} maxLength={60} required /></label>
             <label>N.º de operación<input value={f.nro_operacion} onChange={(e) => setF({ ...f, nro_operacion: e.target.value })} pattern="[A-Za-z0-9\-]{3,40}" title="Letras, números y guiones" required /></label>
             <label>Fecha<input type="date" max={hoyISO()} value={f.fecha_transferencia} onChange={(e) => setF({ ...f, fecha_transferencia: e.target.value })} required /></label>
-            <button className="btn">Avisar pago</button>
+            <button className="btn" disabled={busyAviso}>Avisar pago</button>
           </form>
           <Estado msg={msg} />
           {d.avisos_pago.length > 0 && <ul className="items compacta">{d.avisos_pago.map((a) => <li key={a.id}>{clp(a.monto)} · {a.banco} · operación {a.nro_operacion} <span className={`etq etq-${a.estado}`}>{{ pendiente: "Por revisar", aprobado: "Abonado", rechazado: "Rechazado" }[a.estado]}</span>{a.motivo ? ` — ${a.motivo}` : ""}</li>)}</ul>}

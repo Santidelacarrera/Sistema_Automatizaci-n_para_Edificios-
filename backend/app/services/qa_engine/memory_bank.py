@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from ...config import utcnow
 from ...memory_models import MemoriaEntidad, MemoriaEpisodica, MensajeMemoria, SesionMemoria
+from .query_expansion import normalizar_texto
 
 
 def obtener_o_crear_sesion(
@@ -24,7 +25,7 @@ def obtener_o_crear_sesion(
         if s:
             return s
     s = SesionMemoria(
-        sesion_uuid=sesion_uuid or uuid4().hex,
+        sesion_uuid=uuid4().hex,
         edificio_id=edificio_id,
         residente_id=residente_id,
         unidad_id=unidad_id,
@@ -76,10 +77,12 @@ def guardar_memoria_episodica(
 ) -> MemoriaEpisodica:
     """Consolida memoria episódica sin duplicar ni olvidar: marca previa como reemplazada."""
     clave_norm = clave_tema.strip().lower()[:120]
+    cat_norm = categoria[:50]
     previa = db.scalar(
         select(MemoriaEpisodica)
         .where(
             MemoriaEpisodica.edificio_id == edificio_id,
+            MemoriaEpisodica.categoria == cat_norm,
             MemoriaEpisodica.clave_tema == clave_norm,
             MemoriaEpisodica.unidad_id == unidad_id,
             MemoriaEpisodica.vigente.is_(True),
@@ -92,7 +95,7 @@ def guardar_memoria_episodica(
         edificio_id=edificio_id,
         residente_id=residente_id,
         unidad_id=unidad_id,
-        categoria=categoria[:50],
+        categoria=cat_norm,
         clave_tema=clave_norm,
         resumen=resumen.strip(),
         hechos_clave_json=hechos_clave or [],
@@ -120,16 +123,19 @@ def buscar_memorias_episodicas(
         MemoriaEpisodica.vigente.is_(True),
     )
     if solo_publico:
-        q = q.where(MemoriaEpisodica.unidad_id.is_(None))
+        q = q.where(MemoriaEpisodica.unidad_id.is_(None), MemoriaEpisodica.categoria != "consulta_privada")
     elif unidad_id_restringida is not None:
-        q = q.where((MemoriaEpisodica.unidad_id == unidad_id_restringida) | (MemoriaEpisodica.unidad_id.is_(None)))
+        q = q.where(
+            (MemoriaEpisodica.unidad_id == unidad_id_restringida) | (MemoriaEpisodica.unidad_id.is_(None)),
+            MemoriaEpisodica.categoria != "consulta_privada",
+        )
     candidatos = db.scalars(q.order_by(MemoriaEpisodica.id.desc()).limit(100)).all()
     if not tokens:
         return candidatos[:limite]
     set_toks = set(tokens)
     puntuados = []
     for m in candidatos:
-        texto = f"{m.clave_tema} {m.resumen} {' '.join(m.hechos_clave_json or [])}".lower()
+        texto = normalizar_texto(f"{m.clave_tema} {m.resumen} {' '.join(m.hechos_clave_json or [])}")
         hits = sum(1 for t in set_toks if t in texto)
         if hits > 0:
             puntuados.append((hits, m.id, m))
@@ -204,9 +210,9 @@ def buscar_memorias_entidad(
     set_toks = set(tokens)
     puntuados = []
     for e in rows:
-        texto = f"{e.entidad_tipo} {e.entidad_clave} {' '.join(e.hechos_verificados or [])}".lower()
+        texto = normalizar_texto(f"{e.entidad_tipo} {e.entidad_clave} {' '.join(e.hechos_verificados or [])}")
         hits = sum(1 for t in set_toks if t in texto)
-        if e.entidad_clave.lower() in set_toks:
+        if normalizar_texto(e.entidad_clave).strip() in set_toks:
             hits += 10
         if hits > 0:
             puntuados.append((hits, e.id, e))

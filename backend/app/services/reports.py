@@ -26,12 +26,12 @@ def pdf(titulo, subtitulo, cabecera, filas, notas=()):
     buffer = BytesIO()
     styles = getSampleStyleSheet()
     def p(texto):
-        return Paragraph(escape(str(texto)), styles["BodyText"])
-    content = [Paragraph(escape(str(titulo)), styles["Title"]), p(subtitulo), Spacer(1, 18)]
-    usable_w = A4[0] - 60
+        return Paragraph(escape("" if texto is None else str(texto)), styles["BodyText"])
+    content = [Paragraph(escape("" if titulo is None else str(titulo)), styles["Title"]), p(subtitulo), Spacer(1, 18)]
+    usable_w = A4[0] - 72
     col_widths = _calcular_anchos(cabecera, filas, usable_w)
     tabla = Table([[p(c) for c in cabecera]] + [[p(c) for c in fila] for fila in filas],
-                  colWidths=col_widths, repeatRows=1, hAlign="LEFT")
+                  colWidths=col_widths, repeatRows=1, splitInRow=1, hAlign="LEFT")
     tabla.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e7efe9")),
                               ("GRID", (0, 0), (-1, -1), .25, colors.HexColor("#a8b8ac")),
                               ("VALIGN", (0, 0), (-1, -1), "TOP"),

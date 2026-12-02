@@ -51,17 +51,18 @@ function Residentes({ api, data }) {
   const [resetMfaTarget, setResetMfaTarget] = useState(null);
   const [adminPassMfa, setAdminPassMfa] = useState("");
   const ejecutarResetMfa = async (e) => {
-    e.preventDefault(); if (!resetMfaTarget || !adminPassMfa) return;
+    e.preventDefault(); if (busy || !resetMfaTarget || !adminPassMfa) return;
     setBusy(true); setMsg(null);
     try {
       await api.operar("POST", `/residentes/${resetMfaTarget.id}/mfa/reset`, { password: adminPassMfa });
       setMsg({ ok: true, t: `Segundo factor (MFA) reseteado para ${resetMfaTarget.nombre}.` });
       setResetMfaTarget(null); setAdminPassMfa("");
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
-    setBusy(false);
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const exportarDatos = async (r) => {
-    setMsg(null);
+    if (busy) return;
+    setBusy(true); setMsg(null);
     try {
       const datos = await api.operar("GET", `/residentes/${r.id}/datos-personales`);
       const blob = new Blob([JSON.stringify(datos, null, 2)], { type: "application/json" });
@@ -70,16 +71,18 @@ function Residentes({ api, data }) {
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMsg({ ok: true, t: `Datos personales de ${r.nombre} exportados (evento auditado).` });
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const ejecutarAnonimizar = async (r) => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       await api.operar("POST", `/residentes/${r.id}/anonimizar`, {});
       setConfirmarAnon(null); setMsg({ ok: true, t: `Cuenta de ${r.nombre} anonimizada de forma irreversible.` });
       await cargar();
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
-    setBusy(false);
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const limpiar = () => { setEditando(null); setForm(VACIO_RESIDENTE); setErrores({}); };
   const nuevo = () => { limpiar(); setMsg(null); };
@@ -87,6 +90,7 @@ function Residentes({ api, data }) {
 
   const guardar = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const err = erroresResidente(form);
     if (form.password && form.password.length < 8) err.password = "La contraseña debe tener al menos 8 caracteres.";
     setErrores(err);
@@ -101,9 +105,10 @@ function Residentes({ api, data }) {
       setMsg({ ok: true, t: editando ? "Residente actualizado." : "Residente creado. Ya puede entrar con su correo y contraseña." });
       limpiar(); await cargar();  // no se borra el mensaje de éxito
     } catch (x) {
-      setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) });
+      setMsg({ ok: false, t: mensajeError(x) });
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   return (
@@ -115,12 +120,12 @@ function Residentes({ api, data }) {
             <td>{r.nombre}</td><td>{r.rut}</td><td className="n">{r.unidad}</td>
             <td>{ROLES[r.rol] || r.rol}</td><td>{r.activo ? "Activo" : "Dado de baja"}</td>
             <td><button className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>
-              {api.operar && <button type="button" className="mini" onClick={() => exportarDatos(r)}>Exportar datos</button>}
+              {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => exportarDatos(r)}>Exportar datos</button>}
               {api.operar && r.activo && r.rol !== "superadmin" && (
-                <button type="button" className="mini" onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
+                <button type="button" className="mini" disabled={busy} onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
               )}
               {api.operar && r.activo && r.rol !== "superadmin" && (
-                <button type="button" className="mini" onClick={() => setConfirmarAnon(r)}>Anonimizar</button>
+                <button type="button" className="mini" disabled={busy} onClick={() => setConfirmarAnon(r)}>Anonimizar</button>
               )}</td>
           </tr>))}</tbody>
       </table>
@@ -185,27 +190,45 @@ function Tags({ api, data }) {
   const [errores, setErrores] = useState({});
   const [msg, setMsg] = useState(null);
   const [residentes, setResidentes] = useState([]);
+  const [busy, setBusy] = useState(false);
 
   const cargar = async () => setLista(await api.tags());
-  useEffect(() => { cargar(); api.residentes().then(setResidentes).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    cargar().catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+    api.residentes().then(setResidentes).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const delDepto = residentes.filter((r) => String(r.unidad_id) === form.unidad_id && r.activo);
   const alta = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const err = {};
+    const uid = form.uid.trim();
     if (!form.unidad_id) err.unidad_id = "Elige el departamento.";
-    if (!/^[0-9A-Fa-f]{8,20}$/.test(form.uid.trim())) err.uid = "El UID tiene entre 8 y 20 caracteres hexadecimales (0-9, A-F). Búscalo en la etiqueta del sticker o en el lector.";
+    const hexPar = /^[0-9A-Fa-f]+$/.test(uid) && uid.length % 2 === 0;
+    const epcOk = form.tipo === "vehicular" && ((hexPar && uid.length >= 8 && uid.length <= 24) || /^W(26|34):\d+:\d+$/i.test(uid));
+    const rfidOk = form.tipo === "peatonal" && hexPar && uid.length >= 8 && uid.length <= 20;
+    if (!epcOk && !rfidOk) {
+      err.uid = form.tipo === "vehicular"
+        ? "El UID tiene entre 8 y 20 caracteres hexadecimales (hasta 24 en EPC-96 vehicular) o formato W26/W34."
+        : "El UID tiene entre 8 y 20 caracteres hexadecimales pares (0-9, A-F). Búscalo en el llavero o en el lector.";
+    }
     setErrores(err);
     if (Object.keys(err).length) { setMsg({ ok: false, t: "Revisa los campos marcados." }); return; }
+    setBusy(true);
     try {
-      await api.crearTag({ unidad_id: Number(form.unidad_id), uid: form.uid.trim(), tipo: form.tipo, residente_id: form.residente_id ? Number(form.residente_id) : null });
+      await api.crearTag({ unidad_id: Number(form.unidad_id), uid, tipo: form.tipo, residente_id: form.residente_id ? Number(form.residente_id) : null });
       setMsg({ ok: true, t: "Tag registrado." });
       setForm({ ...form, uid: "", residente_id: "" }); await cargar();
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const cambiar = async (t, cambios, texto) => {
+    if (busy) return;
+    setBusy(true);
     try { await api.editarTag(t.id, cambios); setMsg({ ok: true, t: texto }); await cargar(); }
-    catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -218,9 +241,9 @@ function Tags({ api, data }) {
             <td className="n">{t.unidad}</td><td>{t.residente || <span className="sin-pat">Sin asignar</span>}</td>
             <td>{t.activo ? "Activo" : "Desactivado"}</td>
             <td className="acc">
-              <button className="mini" onClick={() => cambiar(t, { activo: !t.activo }, t.activo ? "Tag desactivado: ya no abre el portón." : "Tag reactivado.")}>
+              <button className="mini" disabled={busy} onClick={() => cambiar(t, { activo: !t.activo }, t.activo ? "Tag desactivado: ya no abre el portón." : "Tag reactivado.")}>
                 {t.activo ? "Desactivar" : "Reactivar"}</button>
-              {t.residente_id && <button className="mini" onClick={() => cambiar(t, { residente_id: null }, "Tag desvinculado del residente.")}>Desvincular</button>}
+              {t.residente_id && <button className="mini" disabled={busy} onClick={() => cambiar(t, { residente_id: null }, "Tag desvinculado del residente.")}>Desvincular</button>}
             </td>
           </tr>))}</tbody>
       </table>
@@ -233,8 +256,8 @@ function Tags({ api, data }) {
               <option value="">Elige…</option>
               {data.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
             </select></Campo>
-          <Campo id="tag-uid" label="UID del tag" error={errores.uid} ayuda="Hexadecimal, ej. 04A1B2C3">
-            <input id="tag-uid" value={form.uid} onChange={(e) => setForm({ ...form, uid: e.target.value.toUpperCase() })} aria-invalid={!!errores.uid} /></Campo>
+          <Campo id="tag-uid" label="UID del tag" error={errores.uid} ayuda={form.tipo === "vehicular" ? "EPC-96 (24 hex, ej. E2801170000000000000C401)" : "Hexadecimal, ej. 04A1B2C3"}>
+            <input id="tag-uid" maxLength={form.tipo === "vehicular" ? 24 : 20} value={form.uid} onChange={(e) => setForm({ ...form, uid: e.target.value.toUpperCase() })} aria-invalid={!!errores.uid} /></Campo>
           <Campo id="tag-tipo" label="Tipo">
             <select id="tag-tipo" value={form.tipo} onChange={(e) => setForm({ ...form, tipo: e.target.value })}>
               <option value="vehicular">Vehicular (portón, 10 a 15 m)</option>
@@ -246,7 +269,7 @@ function Tags({ api, data }) {
               {delDepto.map((r) => <option key={r.id} value={r.id}>{r.nombre}</option>)}
             </select></Campo>
         </div>
-        <div className="acciones"><button className="btn">Registrar tag</button></div>
+        <div className="acciones"><button className="btn" disabled={busy}>Registrar tag</button></div>
         <Aviso msg={msg} />
       </form>
     </div>
@@ -259,11 +282,12 @@ function Reglas({ api }) {
   const [form, setForm] = useState({ accion: "", tipo: "horario", desde: "10:00", hasta: "22:00", max: "2", deuda_max: "0", min_horas: "", max_dias: "" });
   const [errores, setErrores] = useState({});
   const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   const cargar = async () => setLista(await api.reglas());
   useEffect(() => {
-    cargar();
-    api.espacios().then((e) => { setEspacios(e); if (e[0]) setForm((f) => ({ ...f, accion: e[0].accion })); }).catch(() => {});
+    cargar().catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+    api.espacios().then((e) => { setEspacios(e); if (e[0]) setForm((f) => ({ ...f, accion: e[0].accion })); }).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const params = () => {
@@ -277,18 +301,24 @@ function Reglas({ api }) {
   };
   const alta = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const err = erroresRegla({ tipo: form.tipo, params: params() });
-    setErrores(err);
     if (!form.accion) err.accion = "Elige el espacio común.";
+    setErrores(err);
     if (Object.keys(err).length) { setMsg({ ok: false, t: "Revisa los campos marcados." }); return; }
+    setBusy(true);
     try {
       await api.crearRegla({ accion: form.accion, tipo: form.tipo, params: params() });
       setMsg({ ok: true, t: "Regla creada." }); await cargar();
-    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const activar = async (r) => {
+    if (busy) return;
+    setBusy(true);
     try { await api.editarRegla(r.id, { activa: !r.activa }); setMsg({ ok: true, t: r.activa ? "Regla pausada." : "Regla activada." }); await cargar(); }
-    catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setBusy(false); }
   };
   const nombreEspacio = (accion) => espacios.find((e) => e.accion === accion)?.nombre ?? accion;
 
@@ -300,7 +330,7 @@ function Reglas({ api }) {
           <tr key={r.id} className={r.activa ? "" : "inactivo"}>
             <td>{nombreEspacio(r.accion)}</td><td>{TIPO_REGLA[r.tipo] || r.tipo}</td>
             <td><code>{JSON.stringify(r.params)}</code></td><td>{r.activa ? "Vigente" : "En pausa"}</td>
-            <td><button className="mini" onClick={() => activar(r)}>{r.activa ? "Pausar" : "Activar"}</button></td>
+            <td><button className="mini" disabled={busy} onClick={() => activar(r)}>{r.activa ? "Pausar" : "Activar"}</button></td>
           </tr>))}</tbody>
       </table>
 
@@ -324,11 +354,11 @@ function Reglas({ api }) {
           {form.tipo === "bloquear_morosos" && (
             <Campo id="regla-deuda" label="Deuda máxima permitida ($)" error={errores.deuda_max} ayuda="0 = sin ninguna deuda"><input id="regla-deuda" type="number" min="0" value={form.deuda_max} onChange={(e) => setForm({ ...form, deuda_max: e.target.value })} aria-invalid={!!errores.deuda_max} /></Campo>)}
           {form.tipo === "anticipacion" && (<>
-            <Campo id="regla-min" label="Anticipación mínima (horas)" error={errores.min_horas}><input id="regla-min" type="number" min="0" value={form.min_horas} onChange={(e) => setForm({ ...form, min_horas: e.target.value })} aria-invalid={!!errores.min_horas} /></Campo>
+            <Campo id="regla-min" label="Anticipación mínima (horas)" error={errores.min_horas}><input id="regla-min" type="number" min="0" max="8760" value={form.min_horas} onChange={(e) => setForm({ ...form, min_horas: e.target.value })} aria-invalid={!!errores.min_horas} /></Campo>
             <Campo id="regla-max-dias" label="Anticipación máxima (días)" error={errores.max_dias}><input id="regla-max-dias" type="number" min="1" max="365" value={form.max_dias} onChange={(e) => setForm({ ...form, max_dias: e.target.value })} aria-invalid={!!errores.max_dias} /></Campo>
           </>)}
         </div>
-        <div className="acciones"><button className="btn">Crear regla</button></div>
+        <div className="acciones"><button className="btn" disabled={busy}>Crear regla</button></div>
         <Aviso msg={msg} />
       </form>
     </div>
@@ -359,7 +389,7 @@ function Sistema({ api }) {
           <li><b>DOCMIND AI:</b> {diag.docmind?.configurado ? "Conectado" : "No configurado"} · <b>Push FCM:</b> {diag.canales_extra?.push_fcm ? "Sí" : "No"} · <b>SMS Twilio:</b> {diag.canales_extra?.sms_twilio ? "Sí" : "No"}</li>
         </ul>
         {diag.advertencias?.length > 0 && (
-          <div className="aviso err">
+          <div role="alert" className="aviso err">
             <b>Advertencias de configuración:</b>
             <ul>{diag.advertencias.map((a, i) => <li key={i}>{a}</li>)}</ul>
           </div>

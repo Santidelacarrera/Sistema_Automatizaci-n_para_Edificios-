@@ -15,7 +15,7 @@ def morosos(db: Session, edificio_id: str) -> list[dict]:
         select(Unidad.id, Unidad.numero, Unidad.codigo_cobro, func.sum(Cargo.saldo),
                func.min(Cargo.vencimiento), func.sum(Cargo.saldo).filter(Cargo.vencimiento < hoy))
         .join(Cargo, Cargo.unidad_id == Unidad.id)
-        .where(Unidad.edificio_id == edificio_id, Cargo.saldo > 0)
+        .where(Unidad.edificio_id == edificio_id, Cargo.edificio_id == edificio_id, Cargo.saldo > 0)
         .group_by(Unidad.id)).all()
     return [{"unidad_id": f[0], "numero": f[1], "codigo_cobro": f[2], "deuda": float(f[3]),
              "mas_antiguo": f[4].isoformat() if f[4] else None, "vencido": float(f[5] or 0),
@@ -40,7 +40,9 @@ def enviar_recordatorios(db: Session, ed: Edificio, unidad_ids: list[int] | None
             continue
         unidades += 1
         alguno_ok = False
-        for r in db.scalars(select(Residente).where(Residente.unidad_id == m["unidad_id"], Residente.activo.is_(True))):
+        for r in db.scalars(select(Residente).where(
+            Residente.edificio_id == ed.id, Residente.unidad_id == m["unidad_id"], Residente.activo.is_(True)
+        )):
             msg = texto_recordatorio(r.nombre, m["numero"], m["deuda"], m["codigo_cobro"], extra)
             if "whatsapp" in canales:
                 res = whatsapp.enviar(r.telefono, msg)

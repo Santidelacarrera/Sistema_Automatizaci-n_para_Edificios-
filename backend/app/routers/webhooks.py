@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import Edificio, MensajeWA
+from ..models import Edificio, MensajeWA, Rol
 from ..services import finance, wa_conversacion, whatsapp
+from ..services.cache import cache_invalidate
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -71,7 +72,10 @@ async def whatsapp_cloud_webhook(request: Request, x_hub_signature_256: str | No
             envios.append(res.estado)
         return {"residente": r.id, "intent": intent, "respuesta": respuestas[0].texto, "envio": envios[-1]}
     if intent == "consultar_deuda":
-        resp = f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
+        if r.rol == Rol.conserje:
+            resp = "No tienes permisos para consultar información financiera."
+        else:
+            resp = f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
     elif intent == "reservar_quincho":
         resp = "Indícanos fecha y horario para reservar el quincho; validaremos la normativa del edificio."
     else:
@@ -125,7 +129,10 @@ async def whatsapp_webhook(request: Request, x_webhook_token: str | None = Heade
             envios.append(res.estado)
         return {"residente": r.id, "intent": intent, "respuesta": respuestas[0].texto, "envio": envios[-1]}
     if intent == "consultar_deuda":
-        resp = f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
+        if r.rol == Rol.conserje:
+            resp = "No tienes permisos para consultar información financiera."
+        else:
+            resp = f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
     elif intent == "reservar_quincho":
         resp = "Indícanos fecha y horario para reservar el quincho; validaremos la normativa del edificio."
     else:
@@ -186,4 +193,5 @@ async def pagos_webhook(
         db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
                       payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
         db.commit()
+        cache_invalidate(f"dash:{tx.edificio_id}")
     return {"ok": True, "id": tx.id, "estado": tx.estado, "pago_id": tx.pago_id}

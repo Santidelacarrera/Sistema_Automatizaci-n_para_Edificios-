@@ -33,6 +33,7 @@ function ReservarVisita({ api, data, onChange }) {
 
   const enviar = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const x = {};
     if (!f.unidad_id) x.unidad_id = "Elige el departamento que recibe la visita.";
     if (!f.nombre_visita.trim()) x.nombre_visita = "Escribe el nombre de la visita.";
@@ -48,8 +49,8 @@ function ReservarVisita({ api, data, onChange }) {
       setMsg({ ok: true, t: "Visita reservada. Muestre o envíe el QR a la visita." });
       setF({ ...f, nombre_visita: "", patente: "" });
       onChange();
-    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
-    setBusy(false);
+    } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -93,6 +94,7 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
 
   const enviar = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const x = {};
     if (!f.espacio_id) x.espacio_id = "Elige el espacio.";
     if (!f.unidad_id) x.unidad_id = "Elige el departamento.";
@@ -106,9 +108,9 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
       onGuardado();
     } catch (x2) {
       const d = x2.detail;
-      setMsg({ ok: false, t: d?.motivos ? d.motivos.join(" ") : mensajeError(d ?? x2.message) });
+      setMsg({ ok: false, t: d?.motivos ? d.motivos.join(" ") : mensajeError(x2) });
     }
-    setBusy(false);
+    finally { setBusy(false); }
   };
 
   return (
@@ -149,44 +151,52 @@ function ListaReservas({ reservas, api, onCambio }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const cancelar = async (id) => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       const r = await api.cancelarReserva(id);
       setMsg({ ok: true, t: r.multa > 0 ? `Reserva cancelada. Se cargó una multa de $${Number(r.multa).toLocaleString("es-CL")} por cancelar con poco aviso.` : "Reserva cancelada sin multa." });
       setConfirmar(null); onCambio();
-    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
-    setBusy(false);
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(false); }
   };
   const resolverGarantia = async (id, estado) => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       await api.operar("POST", `/reservas-espacio/${id}/garantia`, { estado });
       setMsg({ ok: true, t: `Garantía marcada como ${estado}.` });
       setGarantiaId(null); onCambio();
-    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
-    setBusy(false);
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(false); }
   };
   const resolverReserva = async (id, decision) => {
+    if (busy) return;
     setBusy(true); setMsg(null);
     try {
       await api.operar("POST", `/reservas-espacio/${id}/resolver`, { decision });
       setMsg({ ok: true, t: decision === "aprobada" ? "Reserva aprobada." : "Reserva rechazada." });
       onCambio();
-    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
-    setBusy(false);
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+    finally { setBusy(false); }
   };
   const penalizar = async (e) => {
-    e.preventDefault(); if (!penalId) return;
+    e.preventDefault(); if (busy || !penalId) return;
+    const m = Number(penalForm.monto);
+    if (!Number.isFinite(m) || m <= 0 || m > 999_999_999 || !penalForm.motivo.trim()) {
+      setMsg({ ok: false, t: "Indica un monto válido y el motivo de la penalización." });
+      return;
+    }
     setBusy(true); setMsg(null);
     try {
       const res = await api.operar("POST", `/reservas-espacio/${penalId}/penalizar`, {
-        monto: Number(penalForm.monto),
-        motivo: penalForm.motivo.trim() || "Incumplimiento de reglamento",
+        monto: m,
+        motivo: penalForm.motivo.trim(),
       });
       setMsg({ ok: true, t: `Penalización cargada ($${Number(res.penalizacion).toLocaleString("es-CL")}).` });
       setPenalId(null); setPenalForm({ monto: "", motivo: "" }); onCambio();
-    } catch (ex) { setMsg({ ok: false, t: mensajeError(ex.detail ?? ex.message) }); }
-    setBusy(false);
+    } catch (ex) { setMsg({ ok: false, t: mensajeError(ex) }); }
+    finally { setBusy(false); }
   };
   return (
     <section aria-labelledby="lr-titulo" className="lista-reservas">
@@ -249,9 +259,9 @@ export default function Reservas({ api, data, onChange }) {
   const [reservas, setReservas] = useState([]);
   const [errCarga, setErrCarga] = useState("");
   const cargar = async () => {
-    try { setReservas(await api.reservasEspacio()); setErrCarga(""); } catch (e) { setErrCarga(mensajeError(e.detail ?? e.message)); }
+    try { setReservas(await api.reservasEspacio()); setErrCarga(""); } catch (e) { setErrCarga(mensajeError(e)); }
   };
-  useEffect(() => { api.espacios().then(setEspacios).catch(() => setEspacios([])); cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { api.espacios().then(setEspacios).catch((e) => { setEspacios([]); setErrCarga(mensajeError(e)); }); cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="reservas-vista">
       <header className="vista-cab">

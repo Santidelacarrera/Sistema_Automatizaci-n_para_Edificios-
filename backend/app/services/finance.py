@@ -37,11 +37,20 @@ def prorratear(unidades: pd.DataFrame, monto: float, base: str = "coeficiente",
     total = float(pesos.sum())
     if total <= 0:
         raise ValueError("Pesos de prorrata suman 0")
-    cuotas = (pesos / total * monto).map(_redondear)
-    diff = _redondear(monto) - float(cuotas.sum())
-    if diff:
-        cuotas.loc[cuotas.idxmax()] += diff
-    return cuotas
+    cuotas = (pesos / total * monto)
+    exact = cuotas.astype(float)
+    base_cuotas = exact.map(lambda x: float(int(Decimal(str(x)) // 1)))
+    monto_obj = _redondear(monto)
+    resto = int(monto_obj - float(base_cuotas.sum()))
+    if resto > 0:
+        fracciones = exact - base_cuotas
+        for idx in fracciones.sort_values(ascending=False, kind="mergesort").index[:resto]:
+            base_cuotas.loc[idx] += 1.0
+    elif resto < 0:
+        fracciones = exact - base_cuotas
+        for idx in fracciones.sort_values(ascending=True, kind="mergesort").index[:-resto]:
+            base_cuotas.loc[idx] -= 1.0
+    return base_cuotas
 
 
 def generar_cargos(db: Session, edificio_id: str, periodo: str, vencimiento: date,
@@ -75,7 +84,7 @@ def generar_cargos(db: Session, edificio_id: str, periodo: str, vencimiento: dat
     if fondo_reserva_pct > 0:  # aporte al fondo de reserva: % de los gastos ordinarios, por coeficiente
         base_ord = sum(float(g["monto"]) for g in gastos if g.get("tipo", "ordinario") == "ordinario")
         if base_ord > 0:
-            fondo = prorratear(df, round(base_ord * fondo_reserva_pct / 100), "coeficiente")
+            fondo = prorratear(df, _redondear(base_ord * fondo_reserva_pct / 100), "coeficiente")
             for uid, c in fondo.items():
                 if c:
                     db.add(Cargo(edificio_id=edificio_id, unidad_id=int(uid), periodo=periodo,
@@ -89,7 +98,7 @@ def generar_cargos(db: Session, edificio_id: str, periodo: str, vencimiento: dat
 
 
 def deuda_unidad(db: Session, unidad_id: int) -> float:
-    return float(db.scalar(select(func.coalesce(func.sum(Cargo.saldo), 0)).where(Cargo.unidad_id == unidad_id)))
+    return float(db.scalar(select(func.coalesce(func.sum(Cargo.saldo), 0)).where(Cargo.unidad_id == unidad_id, Cargo.saldo > 0)))
 
 
 CATEGORIAS = ("cuota_base", "agua", "fondo_reserva", "intereses_multas", "otros")

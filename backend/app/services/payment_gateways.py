@@ -63,7 +63,10 @@ def _validar_url_retorno(url: str) -> str:
             if p.scheme in ("http", "https") and p.netloc:
                 return f"{origen}/mi-depto"
         return "http://localhost:3000/mi-depto"
-    parsed = urlparse(url.strip())
+    url_limpia = url.strip()
+    if len(url_limpia) > 220:
+        raise HTTPException(422, "URL de retorno demasiado larga")
+    parsed = urlparse(url_limpia)
     scheme = parsed.scheme.lower()
     netloc = parsed.netloc.lower()
     host = (parsed.hostname or "").lower()
@@ -74,7 +77,7 @@ def _validar_url_retorno(url: str) -> str:
     )
     if not permitido:
         raise HTTPException(422, "URL de retorno no permitida")
-    return url.strip()
+    return url_limpia
 
 
 def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: float,
@@ -118,12 +121,14 @@ def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: 
                 )
                 r.raise_for_status()
                 data = r.json()
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
                 return {
                     "token": str(data["token"]),
                     "url_pago": f"{data['url']}?token_ws={data['token']}",
                     "modo": settings.transbank_env,
                 }
-        except (httpx.HTTPError, KeyError, ValueError):
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise HTTPException(503, "Transbank no pudo iniciar la transacción; verifique credenciales y conectividad") from None
 
     if proveedor == "mercadopago":
@@ -143,12 +148,19 @@ def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: 
                 )
                 r.raise_for_status()
                 data = r.json()
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
+                url_mp = (
+                    data.get("init_point")
+                    if settings.entorno == "produccion"
+                    else (data.get("sandbox_init_point") or data.get("init_point"))
+                )
                 return {
                     "token": str(data["id"]),
-                    "url_pago": str(data.get("sandbox_init_point") or data.get("init_point") or ""),
+                    "url_pago": str(url_mp or ""),
                     "modo": "api",
                 }
-        except (httpx.HTTPError, KeyError, ValueError):
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise HTTPException(503, "Mercado Pago no pudo crear la preferencia de pago") from None
 
     if proveedor == "khipu":
@@ -169,12 +181,14 @@ def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: 
                 )
                 r.raise_for_status()
                 data = r.json()
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
                 return {
                     "token": str(data["payment_id"]),
                     "url_pago": str(data.get("payment_url") or ""),
                     "modo": "api_v3",
                 }
-        except (httpx.HTTPError, KeyError, ValueError):
+        except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise HTTPException(503, "Khipu no pudo crear el cobro") from None
 
     raise HTTPException(422, f"Proveedor de pago no soportado: {proveedor}")
@@ -208,9 +222,15 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
                 )
                 r.raise_for_status()
                 data = r.json()
-        except (httpx.HTTPError, ValueError):
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
+        except (httpx.HTTPError, ValueError, TypeError):
             raise HTTPException(503, "No se pudo confirmar la transacción con Transbank") from None
-        if int(round(float(data.get("amount", 0)))) != monto_entero:
+        try:
+            monto_resp = int(round(float(data.get("amount", 0))))
+        except (ValueError, TypeError):
+            raise HTTPException(503, "Respuesta de monto inválida en Transbank") from None
+        if monto_resp != monto_entero:
             raise HTTPException(409, "El monto confirmado por Transbank no coincide con la orden")
         autorizada = data.get("status") == "AUTHORIZED" and data.get("response_code") == 0
         return {
@@ -230,12 +250,20 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
                 )
                 r.raise_for_status()
                 data = r.json()
-        except (httpx.HTTPError, ValueError):
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
+        except (httpx.HTTPError, ValueError, TypeError):
             raise HTTPException(503, "No se pudo consultar el pago en Mercado Pago") from None
-        if int(round(float(data.get("transaction_amount", 0)))) != monto_entero:
+        try:
+            monto_resp = int(round(float(data.get("transaction_amount", 0))))
+        except (ValueError, TypeError):
+            raise HTTPException(503, "Respuesta de monto inválida en Mercado Pago") from None
+        if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Mercado Pago no coincide con la orden")
+        st_mp = str(data.get("status") or "").lower()
+        estado_mp = "autorizada" if st_mp == "approved" else ("iniciada" if st_mp in ("pending", "in_process") else "rechazada")
         return {
-            "estado": "autorizada" if data.get("status") == "approved" else "rechazada",
+            "estado": estado_mp,
             "codigo_autorizacion": str(data.get("id") or ""),
             "monto": monto_entero,
         }
@@ -251,12 +279,20 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
                 )
                 r.raise_for_status()
                 data = r.json()
-        except (httpx.HTTPError, ValueError):
+                if not isinstance(data, dict):
+                    raise ValueError("Respuesta inválida")
+        except (httpx.HTTPError, ValueError, TypeError):
             raise HTTPException(503, "No se pudo consultar el cobro en Khipu") from None
-        if int(round(float(data.get("amount", 0)))) != monto_entero:
+        try:
+            monto_resp = int(round(float(data.get("amount", 0))))
+        except (ValueError, TypeError):
+            raise HTTPException(503, "Respuesta de monto inválida en Khipu") from None
+        if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Khipu no coincide con la orden")
+        st_kh = str(data.get("status") or "").lower()
+        estado_kh = "autorizada" if st_kh == "done" else ("iniciada" if st_kh == "pending" else "rechazada")
         return {
-            "estado": "autorizada" if data.get("status") == "done" else "rechazada",
+            "estado": estado_kh,
             "codigo_autorizacion": str(data.get("receipt_url") or data.get("payment_id") or "")[:40],
             "monto": monto_entero,
         }

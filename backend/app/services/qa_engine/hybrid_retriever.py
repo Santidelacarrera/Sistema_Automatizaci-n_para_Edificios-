@@ -41,15 +41,13 @@ def similitud_coseno(v1: list[float], v2: list[float]) -> float:
     return sum(a * b for a, b in zip(v1, v2))
 
 
-def score_bm25(query_tokens: list[str], doc_tokens: list[str], avg_dl: float, df_map: dict[str, int], total_docs: int) -> float:
-    if not query_tokens or not doc_tokens:
+def _score_bm25_tf(
+    query_tokens: list[str], tf_map: dict[str, int], dl: int, avg_dl: float, df_map: dict[str, int], total_docs: int,
+) -> float:
+    if not query_tokens or not tf_map:
         return 0.0
     k1 = 1.5
     b = 0.75
-    dl = len(doc_tokens)
-    tf_map: dict[str, int] = {}
-    for dt in doc_tokens:
-        tf_map[dt] = tf_map.get(dt, 0) + 1
     score = 0.0
     for qt in set(query_tokens):
         tf = tf_map.get(qt, 0)
@@ -60,6 +58,15 @@ def score_bm25(query_tokens: list[str], doc_tokens: list[str], avg_dl: float, df
         denom = tf + k1 * (1.0 - b + b * (dl / max(1.0, avg_dl)))
         score += idf * ((tf * (k1 + 1.0)) / denom)
     return score
+
+
+def score_bm25(query_tokens: list[str], doc_tokens: list[str], avg_dl: float, df_map: dict[str, int], total_docs: int) -> float:
+    if not query_tokens or not doc_tokens:
+        return 0.0
+    tf_map: dict[str, int] = {}
+    for dt in doc_tokens:
+        tf_map[dt] = tf_map.get(dt, 0) + 1
+    return _score_bm25_tf(query_tokens, tf_map, len(doc_tokens), avg_dl, df_map, total_docs)
 
 
 def recuperar_y_rerankear(
@@ -80,15 +87,23 @@ def recuperar_y_rerankear(
         for t in set(f.tokens_bm25 or []):
             df_map[t] = df_map.get(t, 0) + 1
 
+    set_base = set(tokens_base)
+    set_exp = set(tokens_expandidos)
+    n_base = max(1, len(set_base))
+
     candidatos = []
     for f in fragmentos:
         doc_toks = f.tokens_bm25 or []
-        bm25_exacto = score_bm25(tokens_base, doc_toks, avg_dl, df_map, total_docs)
-        bm25_exp = score_bm25(tokens_expandidos, doc_toks, avg_dl, df_map, total_docs)
+        tf_map: dict[str, int] = {}
+        for dt in doc_toks:
+            tf_map[dt] = tf_map.get(dt, 0) + 1
+        dl = len(doc_toks)
+        bm25_exacto = _score_bm25_tf(tokens_base, tf_map, dl, avg_dl, df_map, total_docs)
+        bm25_exp = _score_bm25_tf(tokens_expandidos, tf_map, dl, avg_dl, df_map, total_docs)
         cos = similitud_coseno(vec_consulta, f.embedding_json or [])
         sec_toks = set(tokenizar(f.seccion or ""))
-        cobertura_sec = len(set(tokens_expandidos) & sec_toks) / max(1, len(set(tokens_base)))
-        cobertura_doc = len(set(tokens_expandidos) & set(doc_toks)) / max(1, len(set(tokens_base)))
+        cobertura_sec = len(set_exp & sec_toks) / n_base
+        cobertura_doc = len(set_exp & set(tf_map.keys())) / n_base
 
         candidatos.append({
             "fragmento": f,
