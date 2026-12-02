@@ -21,7 +21,7 @@ def main():
     name = "edificios-worker-check-" + secrets.token_hex(5)
     env = os.environ.copy()
     env.update(DATABASE_URL="sqlite:///" + (run_dir / "worker.db").as_posix(), ENTORNO="desarrollo",
-               CELERY_EAGER="false", SMTP_HOST="", SMTP_PASSWORD="", EVOLUTION_URL="", EVOLUTION_APIKEY="",
+               CELERY_EAGER="false", CELERY_IGNORE_RESULT="false", SMTP_HOST="", SMTP_PASSWORD="", EVOLUTION_URL="", EVOLUTION_APIKEY="",
                EVOLUTION_INSTANCE="", ANTHROPIC_API_KEY="", DOCMIND_URL="", DOCMIND_TENANTS="{}",
                MFA_ENCRYPTION_KEY="", MFA_REQUIRED_PRIVILEGED="false")
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}

@@ -84,6 +84,7 @@ export function Comunicados({ api }) {
   const [msg, setMsg] = useState(null);
   const [retirando, setRetirando] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [ft, setFt] = useState({ torre: "", titulo: "", cuerpo: "" });
 
   const publicar = async (e) => {
     e.preventDefault(); if (busy) return;
@@ -125,6 +126,29 @@ export function Comunicados({ api }) {
         <label className="chk"><input type="checkbox" checked={f.fijado} onChange={(e) => setF({ ...f, fijado: e.target.checked })} />Mantener arriba del muro</label>
         <button className="btn" disabled={busy}>Publicar comunicado</button>
       </form>
+      {api.operar && (
+        <details style={{ margin: "0.75rem 0" }}>
+          <summary>Enviar comunicado segmentado por torre</summary>
+          <form className="fila-form" style={{ marginTop: "0.5rem" }} onSubmit={async (e) => {
+            e.preventDefault(); if (busy) return;
+            setBusy(true); setMsg(null);
+            try {
+              const r = await api.operar("POST", "/comunicados-torre", {
+                torre: ft.torre.trim(), titulo: ft.titulo.trim(), cuerpo: ft.cuerpo.trim(),
+              });
+              setFt({ torre: "", titulo: "", cuerpo: "" });
+              setMsg({ ok: true, t: `Comunicado enviado a Torre ${r.torre} (${r.notificados} residente(s)).` });
+              await recargar();
+            } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+            finally { setBusy(false); }
+          }}>
+            <label>Torre destino<input value={ft.torre} onChange={(e) => setFt({ ...ft, torre: e.target.value })} maxLength={40} required /></label>
+            <label className="ancho">Asunto por torre<input value={ft.titulo} onChange={(e) => setFt({ ...ft, titulo: e.target.value })} minLength={3} maxLength={140} required /></label>
+            <label className="completo">Contenido por torre<textarea value={ft.cuerpo} onChange={(e) => setFt({ ...ft, cuerpo: e.target.value })} maxLength={4000} rows={2} required /></label>
+            <button className="btn sec" disabled={busy}>Enviar a torre</button>
+          </form>
+        </details>
+      )}
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando /> : lista.length === 0 ? (
         <p className="vacio">El muro está vacío. Publica cortes de agua, mantenciones o citaciones a asamblea y los residentes los leen en Mi depto.</p>
@@ -199,6 +223,7 @@ export function Espacios({ api }) {
   const [bloqueoEsp, setBloqueoEsp] = useState(null);
   const [bloqueos, setBloqueos] = useState([]);
   const [nb, setNb] = useState({ desde: "", hasta: "", motivo: "" });
+  const [stats, setStats] = useState(null);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const guardar = async (e) => {
@@ -243,6 +268,22 @@ export function Espacios({ api }) {
   return (
     <section aria-labelledby="h-esp">
       <h3 id="h-esp">Espacios comunes</h3>
+      {api.operar && (
+        <p><button type="button" className="btn sec" disabled={busy} onClick={async () => {
+          if (busy) return;
+          setBusy(true); setMsg(null);
+          try { setStats(await api.operar("GET", "/espacios-comunes/estadisticas")); }
+          catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+          finally { setBusy(false); }
+        }}>Ver estadísticas de uso</button></p>
+      )}
+      {stats && (
+        <ul className="items compacta" style={{ marginBottom: "0.75rem" }}>
+          {stats.map((s) => (
+            <li key={s.espacio_id}><b>{s.nombre}</b>: {s.total_reservas} reserva(s) ({s.confirmadas} confirmada(s), {s.canceladas} cancelada(s)) · Recaudación est.: {clp(s.recaudacion_estimada)}</li>
+          ))}
+        </ul>
+      )}
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando filas={2} /> : lista.length === 0 ? <p className="vacio">No hay espacios comunes configurados.</p> : (
         <table className="tabla">

@@ -4,9 +4,19 @@ import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
 import { Estado, fh } from "./ui";
 import Dispositivos from "./Dispositivos";
+import {
+  SeccionAdjuntosIncidencia,
+  SeccionAjustarCargo,
+  SeccionAsistenciaYPadron,
+  SeccionCalendario,
+  SeccionCotizaciones,
+  SeccionForenseYEventos,
+  SeccionMemoriaYAuditoriaIA,
+  SeccionReglamentos,
+} from "./OperacionesAvanzado";
 
-const TITULOS = { resumen: "Resumen", incidencias: "Incidencias", proveedores: "Proveedores y mantenimiento", contabilidad: "Contabilidad", personal: "Personal y comunidad", ia: "Asistente IA", asambleas: "Asambleas", documentos: "Documentos", encuestas: "Encuestas", notificaciones: "Notificaciones", automatizaciones: "Automatizaciones", dispositivos: "Dispositivos", soporte: "Soporte", suscripcion: "Mi suscripción" };
-const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedores: "/proveedores", contabilidad: "/contabilidad/balance", personal: "/personal", ia: "/ia/analisis", asambleas: "/asambleas", documentos: "/documentos", encuestas: "/encuestas", notificaciones: "/notificaciones", automatizaciones: "/automatizaciones", dispositivos: "/dispositivos", soporte: "/soporte", suscripcion: "/suscripcion" };
+const TITULOS = { resumen: "Resumen", incidencias: "Incidencias", proveedores: "Proveedores y mantenimiento", contabilidad: "Contabilidad", personal: "Personal y comunidad", ia: "Asistente IA", asambleas: "Asambleas", reglamentos: "Reglamentos", calendario: "Calendario", documentos: "Documentos", encuestas: "Encuestas", notificaciones: "Notificaciones", automatizaciones: "Automatizaciones", dispositivos: "Dispositivos", soporte: "Soporte", suscripcion: "Mi suscripción" };
+const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedores: "/proveedores", contabilidad: "/contabilidad/balance", personal: "/personal", ia: "/ia/analisis", asambleas: "/asambleas", reglamentos: "/reglamentos", calendario: "/calendario", documentos: "/documentos", encuestas: "/encuestas", notificaciones: "/notificaciones", automatizaciones: "/automatizaciones", dispositivos: "/dispositivos", soporte: "/soporte", suscripcion: "/suscripcion" };
 const RESUMEN_ETQ = { unidades: "Unidades", residentes: "Residentes activos", ocupacion_pct: "Ocupación (%)", ingresos_mes: "Ingresos del mes", deuda: "Deuda total", saldo_favor: "Anticipos disponibles", deuda_vencida: "Deuda vencida", incidencias_abiertas: "Incidencias abiertas", incidencias_criticas: "Incidencias críticas", ordenes_pendientes: "Órdenes por aprobar", encomiendas_pendientes: "Paquetes por retirar" };
 const datosForm = (e) => Object.fromEntries(new FormData(e.currentTarget));
 
@@ -208,6 +218,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
           {auditoria.slice(0, 20).map((e) => <li key={e.id}><b>{e.tipo}</b> · <small>{fh(e.creado)}</small></li>)}
         </ul>}
       </section>
+      <SeccionForenseYEventos request={request} accion={accion} busy={busy} />
     </>}
 
     {tab === "incidencias" && <>
@@ -244,6 +255,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
             {detalle.orden.estado === "en_progreso" && <label>Evaluación (1 a 5)<input name="evaluacion" type="number" min="1" max="5" /></label>}
             <button className="btn" disabled={busy}>Confirmar cambio de orden</button></form>}</>}
         <details><summary>Historial de cambios</summary><ul>{detalle.historial.map((h, i) => <li key={i}>{h.tipo} · {fh(h.creado)}</li>)}</ul></details>
+        <SeccionAdjuntosIncidencia api={api} request={request} accion={accion} incidenciaId={detalle.id} busy={busy} />
       </section>}
     </>}
 
@@ -269,6 +281,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
         <label>Próxima revisión<input name="proxima_fecha" type="date" required /></label><button className="btn" disabled={busy}>Programar mantenimiento</button>
       </form>{planes.length === 0 ? <p className="vacio">No hay planes de mantenimiento programados.</p> : <ul className="items">{planes.map((p) => <li key={p.id}>{p.titulo} · {p.proxima_fecha} · {p.activo ? "Activo" : "Pausado"}
         <button type="button" className="mini" disabled={busy} onClick={() => accion(async () => { await request("PATCH", `/mantenimientos/${p.id}`, { activo: !p.activo }); setPlanes(await request("GET", "/mantenimientos")); })}>{p.activo ? "Pausar" : "Activar"}</button></li>)}</ul>}</section>
+      <SeccionCotizaciones request={request} accion={accion} proveedores={proveedores} busy={busy} />
     </>}
 
     {tab === "asambleas" && <>
@@ -474,6 +487,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
           </li>)}
         </ul>}
       </section>
+      <SeccionAjustarCargo request={request} accion={accion} busy={busy} />
     </>}
 
     {tab === "personal" && datos && esAdmin && <>
@@ -502,6 +516,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
           {registrosComunidad.map((r) => <li key={r.id}><span className="etq">{r.categoria}</span> <b>{r.titulo}</b>{r.rut ? ` · ${r.rut}` : ""}{r.detalle ? ` · ${r.detalle}` : ""}</li>)}
         </ul>}
       </section>
+      <SeccionAsistenciaYPadron request={request} accion={accion} trabajadores={datos || []} busy={busy} />
     </>}
 
     {tab === "ia" && datos && esAdmin && <>
@@ -536,6 +551,10 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
           }}>Preguntar con memoria</button>
         </div>
       </section>
+      <SeccionMemoriaYAuditoriaIA request={request} accion={accion} busy={busy} />
     </>}
+
+    {tab === "reglamentos" && <SeccionReglamentos datos={datos} request={request} accion={accion} esAdmin={esAdmin} busy={busy} />}
+    {tab === "calendario" && <SeccionCalendario datos={datos} />}
   </section>;
 }

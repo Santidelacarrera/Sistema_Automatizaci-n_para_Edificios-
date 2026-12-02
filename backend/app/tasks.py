@@ -1,5 +1,6 @@
 """Tareas asíncronas Celery (broker Redis). Con CELERY_EAGER=true corren en proceso (dev/tests)."""
 import logging
+import os
 
 from celery import Celery
 
@@ -15,7 +16,7 @@ celery = Celery("edificios", broker=settings.redis_url, backend=settings.redis_u
 celery.conf.task_always_eager = settings.celery_eager
 celery.conf.task_soft_time_limit = 120
 celery.conf.task_time_limit = 180
-celery.conf.task_ignore_result = True
+celery.conf.task_ignore_result = os.getenv("CELERY_IGNORE_RESULT", "true").lower() != "false"
 celery.conf.task_acks_late = True
 celery.conf.worker_prefetch_multiplier = 1
 celery.conf.beat_schedule = {

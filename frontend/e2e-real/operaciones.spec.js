@@ -364,7 +364,7 @@ test("proveedores, mantenimiento preventivo, orden de trabajo completa y automat
   await page.getByLabel("Contacto").fill("contacto@norte.cl");
   await page.getByLabel("Servicios").fill("Bombas y calderas");
   await page.getByRole("button", { name: "Registrar proveedor" }).click();
-  await expect(page.getByText("Mantenciones Norte E2E")).toBeVisible();
+  await expect(page.locator("li", { hasText: "Mantenciones Norte E2E" })).toBeVisible();
 
   await page.getByLabel("Tarea de mantenimiento").fill("Revisión bomba agua E2E");
   await page.getByLabel("Responsable del mantenimiento").selectOption({ index: 1 });
@@ -442,5 +442,78 @@ test("exportación CSV, presupuesto por rubro y registros de comunidad contra ba
   await page.getByLabel("Contacto / Detalle").fill("Depto 101");
   await page.getByRole("button", { name: "Guardar registro" }).click();
   await expect(page.getByText("Presidencia Comité E2E")).toBeVisible();
+});
+
+test("reglamentos, calendario, asistencia, padrón, cotizaciones, adjuntos, memoria IA y forense contra backend real", async ({ page }) => {
+  await entrar(page);
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+
+  // 1. Reglamentos y calendario
+  await page.getByRole("button", { name: "Reglamentos", exact: true }).click();
+  await page.getByLabel("Título del reglamento").fill("Reglamento Convivencia E2E");
+  await page.getByLabel("Versión", { exact: true }).fill("1.2");
+  await page.getByLabel("Contenido normativo").fill("Horario de silencio desde las 22:00 horas.");
+  await page.getByRole("button", { name: "Publicar reglamento" }).click();
+  await expect(page.getByText("Reglamento Convivencia E2E")).toBeVisible();
+  await page.getByRole("button", { name: "Marcar derogado" }).first().click();
+  await expect(page.getByText("Derogado").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Calendario", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /Calendario comunitario/ })).toBeVisible();
+
+  // 2. Incidencia + adjunto PNG
+  await page.getByRole("button", { name: "Incidencias", exact: true }).click();
+  await page.getByLabel("Título de incidencia").fill("Portón secundario E2E");
+  await page.getByLabel("Descripción", { exact: true }).fill("Sensor requiere inspección y evidencia.");
+  await page.getByRole("button", { name: "Enviar incidencia" }).click();
+  await page.getByRole("button", { name: "Portón secundario E2E", exact: true }).click();
+  const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
+  await page.getByLabel(/Subir archivo/).setInputFiles({ name: "evidencia.png", mimeType: "image/png", buffer: png1x1 });
+  await page.getByRole("button", { name: "Subir adjunto" }).click();
+  await expect(page.getByText(/evidencia\.png/)).toBeVisible();
+
+  // 3. Cotizaciones en proveedores
+  await page.getByRole("button", { name: "Proveedores y mantenimiento", exact: true }).click();
+  await page.getByRole("combobox", { name: "Incidencia", exact: true }).selectOption({ index: 1 });
+  await page.getByRole("combobox", { name: "Proveedor cotizante", exact: true }).selectOption({ index: 1 });
+  await page.getByLabel("Monto cotizado (CLP)").fill("95000");
+  await page.getByRole("button", { name: "Registrar cotización" }).click();
+  await expect(page.getByText("$95.000")).toBeVisible();
+  await page.getByRole("button", { name: "Seleccionar", exact: true }).first().click();
+  await expect(page.getByText("seleccionada").first()).toBeVisible();
+
+  // 4. Asistencia de personal y padrón formal
+  await page.getByRole("button", { name: "Personal y comunidad", exact: true }).click();
+  await page.getByLabel("Nombre completo", { exact: true }).fill("Trabajador E2E");
+  await page.getByLabel("RUT", { exact: true }).fill("12.345.678-5");
+  await page.getByRole("button", { name: "Registrar trabajador" }).click();
+  await page.getByRole("combobox", { name: "Trabajador", exact: true }).selectOption({ index: 1 });
+  await page.getByLabel("Entrada", { exact: true }).fill("08:00");
+  await page.getByLabel("Salida", { exact: true }).fill("17:00");
+  await page.getByRole("button", { name: "Registrar asistencia" }).click();
+  await expect(page.getByText(/08:00-17:00/)).toBeVisible();
+  await page.getByRole("button", { name: "Cargar padrón formal" }).click();
+  await expect(page.getByText(/Copropietarios activos:/)).toBeVisible();
+
+  // 5. Memoria y auditoría IA
+  await page.getByRole("button", { name: "Asistente IA", exact: true }).click();
+  await page.getByLabel("Tema clave").fill("criterio_e2e");
+  await page.getByLabel("Resumen verificado").fill("Fondo de reserva acordado en 5 por ciento.");
+  await page.getByRole("button", { name: "Guardar en memoria IA" }).click();
+  await expect(page.getByText("criterio_e2e")).toBeVisible();
+  await page.getByRole("button", { name: "Ver auditoría IA" }).click();
+  await expect(page.getByRole("status")).toContainText("Auditoría IA cargada");
+
+  // 6. Forense y resumen de eventos en Resumen
+  await page.getByRole("button", { name: "Resumen", exact: true }).click();
+  await page.getByRole("button", { name: "Consultar forense" }).click();
+  await expect(page.getByRole("status")).toContainText("Historial forense cargado");
+  await page.getByRole("button", { name: "Resumen de eventos" }).click();
+  await expect(page.getByText(/Eventos recientes analizados:/)).toBeVisible();
+
+  // 7. Estadísticas de espacios comunes en Conserjería
+  await page.getByRole("button", { name: "Conserjería", exact: true }).click();
+  await page.getByRole("button", { name: "Ver estadísticas de uso" }).click();
+  await expect(page.getByText(/Recaudación est\.:/).first()).toBeVisible();
 });
 

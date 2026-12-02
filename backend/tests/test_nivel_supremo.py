@@ -171,6 +171,7 @@ def test_ronda2_validaciones_intereses_multas_y_cache_dashboard(client, seed, db
 
     interes_res = finance.aplicar_intereses(db, "edificio_a", "2026-11", 5.0, hoy=date(2026, 11, 5))
     assert interes_res["unidades"] == 0
+    db.commit()  # libera el bloqueo FOR UPDATE sobre Edificio antes de las peticiones HTTP del TestClient
 
     # Caché de dashboard se invalida inmediatamente al registrar pago o multa
     cache.cache_invalidate("dash:")
