@@ -194,7 +194,8 @@ def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: 
     raise HTTPException(422, f"Proveedor de pago no soportado: {proveedor}")
 
 
-def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, resultado_sandbox: str = "autorizada") -> dict:
+def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, resultado_sandbox: str = "autorizada",
+                          *, orden_compra: str = "", payment_id: str = "") -> dict:
     """Confirma el estado de una transacción con el proveedor y verifica el monto."""
     monto_entero = int(round(float(monto_esperado)))
     tok_url = quote(str(token), safe="")
@@ -242,14 +243,28 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
     if proveedor == "mercadopago":
         if not settings.mercadopago_access_token:
             raise HTTPException(503, "Mercado Pago no está configurado")
+        hdr_mp = {"Authorization": f"Bearer {settings.mercadopago_access_token}"}
+        id_mp = (payment_id or "").strip()
+        es_pago_directo = bool(id_mp) or str(token).isdigit()
+        tok_mp = quote(id_mp or str(token), safe="")
         try:
             with httpx.Client(timeout=15, follow_redirects=False) as client:
-                r = client.get(
-                    f"https://api.mercadopago.com/v1/payments/{tok_url}",
-                    headers={"Authorization": f"Bearer {settings.mercadopago_access_token}"},
-                )
-                r.raise_for_status()
-                data = r.json()
+                if es_pago_directo or not orden_compra:
+                    r = client.get(f"https://api.mercadopago.com/v1/payments/{tok_mp}", headers=hdr_mp)
+                    r.raise_for_status()
+                    data = r.json()
+                else:
+                    r = client.get(
+                        "https://api.mercadopago.com/v1/payments/search",
+                        headers=hdr_mp,
+                        params={"external_reference": orden_compra, "sort": "date_created", "criteria": "desc"},
+                    )
+                    r.raise_for_status()
+                    res_mp = r.json()
+                    resultados = res_mp.get("results") if isinstance(res_mp, dict) else None
+                    if not isinstance(resultados, list) or not resultados:
+                        return {"estado": "iniciada", "codigo_autorizacion": "", "monto": monto_entero}
+                    data = next((x for x in resultados if isinstance(x, dict) and str(x.get("status", "")).lower() == "approved"), resultados[0])
                 if not isinstance(data, dict):
                     raise ValueError("Respuesta inválida")
         except (httpx.HTTPError, ValueError, TypeError):
@@ -312,8 +327,10 @@ def verificar_firma_webhook(cuerpo: bytes, firma_header: str | None) -> bool:
 def liquidar_transaccion(db, tx, actor_id: int | None = None) -> None:
     """Asienta en forma idempotente el pago y movimiento contable de una transacción autorizada."""
     from sqlalchemy import select
+    from .. import events
     from ..models import Pago
     from ..operations_models import MovimientoContable
+    from .finance import deuda_unidad
     from .reconciliation import _aplicar
 
     if tx.estado != "autorizada":
@@ -339,13 +356,22 @@ def liquidar_transaccion(db, tx, actor_id: int | None = None) -> None:
         monto=tx.monto, estado="confirmado", unidad_id=tx.unidad_id, pago_id=pago.id,
         creado_por=actor_id or tx.residente_id,
     ))
+    events.publish(
+        db, tx.edificio_id, "pago.conciliado",
+        {"unidad_id": tx.unidad_id, "monto": float(tx.monto), "deuda": deuda_unidad(db, tx.unidad_id)},
+    )
 
 
-def confirmar_y_liquidar(db, tx, resultado_sandbox: str = "autorizada", actor_id: int | None = None) -> None:
+def confirmar_y_liquidar(db, tx, resultado_sandbox: str = "autorizada", actor_id: int | None = None,
+                         payment_id: str = "") -> None:
     """Confirma una transacción iniciada ante la pasarela y la liquida si queda autorizada."""
-    res = confirmar_transaccion(tx.proveedor, tx.token_pasarela, float(tx.monto), resultado_sandbox)
+    res = confirmar_transaccion(
+        tx.proveedor, tx.token_pasarela, float(tx.monto), resultado_sandbox,
+        orden_compra=tx.orden_compra, payment_id=payment_id,
+    )
     tx.estado = res["estado"]
     tx.codigo_autorizacion = res.get("codigo_autorizacion", "")
-    tx.confirmado_at = utcnow()
+    if tx.estado != "iniciada":
+        tx.confirmado_at = utcnow()
     if tx.estado == "autorizada":
         liquidar_transaccion(db, tx, actor_id=actor_id)

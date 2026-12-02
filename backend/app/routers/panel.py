@@ -1,6 +1,7 @@
 """Endpoints de lectura/gestión que alimentan el panel web."""
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from .. import events
 from ..config import ahora_local, hoy_local
 from ..db import get_db
-from ..models import (AccesoLog, Cargo, Edificio, Encomienda, EspacioComun, EstadoVisita, Pago, Residente,
+from ..models import (AccesoLog, Cargo, Edificio, Encomienda, EspacioComun, EstadoVisita, Evento, Pago, Residente,
                       ReservaEspacio, Rol, Unidad, Vehiculo, Visita)
 from ..schemas import PagoIn, RecordatorioIn, VehiculoIn
 from ..security import Principal, require_roles, tenant_of
@@ -28,6 +29,8 @@ def _ed(db: Session, user: Principal, edificio_id: str) -> Edificio:
     ed = db.get(Edificio, edificio_id)
     if not ed:
         raise HTTPException(404, "Edificio no existe")
+    if not ed.activo and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Edificio suspendido")
     return ed
 
 
@@ -102,6 +105,8 @@ def registrar_vehiculo(edificio_id: str, body: VehiculoIn, user: Admin, db: Sess
         v = access.registrar_vehiculo(db, ed, body.unidad_id, body.patente, body.descripcion, body.tag_id)
     except access.AccesoError as e:
         raise HTTPException(409, str(e))
+    db.add(Evento(edificio_id=ed.id, tipo="vehiculo.registrado",
+                  payload={"vehiculo_id": v.id, "patente": v.patente, "unidad_id": v.unidad_id, "por": user.residente_id}))
     db.commit()
     return {"id": v.id, "patente": v.patente}
 
@@ -109,11 +114,14 @@ def registrar_vehiculo(edificio_id: str, body: VehiculoIn, user: Admin, db: Sess
 @router.delete("/vehiculos/{vehiculo_id}")
 def baja_vehiculo(edificio_id: str, vehiculo_id: int, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     v = db.get(Vehiculo, vehiculo_id)
     if not v or v.edificio_id != ed.id:
         raise HTTPException(404, "Vehículo no existe")
     v.activo = False
     v.tag_id = None
+    db.add(Evento(edificio_id=ed.id, tipo="vehiculo.baja",
+                  payload={"vehiculo_id": v.id, "patente": v.patente, "por": user.residente_id}))
     db.commit()
     return {"ok": True}
 
@@ -122,7 +130,8 @@ def baja_vehiculo(edificio_id: str, vehiculo_id: int, user: Admin, db: Session =
 def ver_cobranza(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     lista = sorted(cobranza.morosos(db, ed.id), key=lambda m: -m["dias_atraso"])
-    return {"morosos": lista, "total": sum(m["deuda"] for m in lista)}
+    total = sum((Decimal(str(m["deuda"])) for m in lista), Decimal("0")).quantize(Decimal("0.01"))
+    return {"morosos": lista, "total": float(total)}
 
 
 @router.post("/cobranza/recordatorios")
@@ -140,8 +149,9 @@ def registrar_pago(edificio_id: str, body: PagoIn, user: Admin, db: Session = De
         raise HTTPException(404, "Unidad no existe en este edificio")
     bloquear_edificio(db, ed.id)
     previo = db.scalar(select(Pago).where(Pago.edificio_id == ed.id, Pago.ref_banco == body.ref_externa))
+    monto_dec = Decimal(str(body.monto)).quantize(Decimal("0.01"))
     if previo:
-        if previo.unidad_id != u.id or float(previo.monto) != body.monto:
+        if previo.unidad_id != u.id or Decimal(str(previo.monto)).quantize(Decimal("0.01")) != monto_dec:
             raise HTTPException(409, "Referencia de pago ya utilizada con otros datos")
         return {"duplicado": True}
     from ..services.reconciliation import _aplicar
@@ -150,6 +160,8 @@ def registrar_pago(edificio_id: str, body: PagoIn, user: Admin, db: Session = De
     db.add(pago)
     excedente = _aplicar(db, u.id, body.monto, pago)
     db.flush()
+    db.add(Evento(edificio_id=ed.id, tipo="pago.registrado",
+                  payload={"pago_id": pago.id, "unidad_id": u.id, "monto": float(monto_dec), "por": user.residente_id}))
     events.publish(db, ed.id, "pago.conciliado",
                    {"unidad_id": u.id, "monto": body.monto, "deuda": finance.deuda_unidad(db, u.id)})
     db.commit()

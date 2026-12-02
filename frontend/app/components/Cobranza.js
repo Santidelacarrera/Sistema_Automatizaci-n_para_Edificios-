@@ -63,7 +63,9 @@ export default function Cobranza({ cob, api, onChange }) {
               <th><input type="checkbox" aria-label="Seleccionar todos" checked={todos} onChange={toggleTodosFiltrados} /></th>
               <th>Depto</th><th className="der">Saldo</th><th className="der">Atraso</th><th>Código de pago</th>
             </tr></thead>
-            <tbody>{filtrados.map((m) => (
+            <tbody>{filtrados.length === 0 ? (
+              <tr><td colSpan={5} className="vacio">Ningún departamento coincide con el filtro.</td></tr>
+            ) : filtrados.map((m) => (
               <tr key={m.unidad_id} className={m.dias_atraso > 60 ? "grave" : ""}>
                 <td><input type="checkbox" aria-label={`Seleccionar ${m.numero}`} checked={sel.has(m.unidad_id)} onChange={() => toggle(m.unidad_id)} /></td>
                 <td className="n">{m.numero}</td><td className="der">{clp(m.deuda)}</td>
@@ -77,7 +79,7 @@ export default function Cobranza({ cob, api, onChange }) {
             </fieldset>
             <label className="grande">Nota al final del mensaje (opcional)
               <input value={extra} onChange={(e) => setExtra(e.target.value)} maxLength={200} placeholder="Si ya pagó, ignore este aviso." /></label>
-            <button className="btn" disabled={busy || !Object.values(canales).some(Boolean)} onClick={enviar}>
+            <button type="button" className="btn" disabled={busy || !Object.values(canales).some(Boolean)} onClick={enviar}>
               {sel.size ? `Enviar a ${sel.size} seleccionado${sel.size > 1 ? "s" : ""}` : `Enviar a los ${cob.morosos.length}`}
             </button>
           </div>

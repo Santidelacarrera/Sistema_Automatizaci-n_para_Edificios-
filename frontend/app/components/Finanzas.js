@@ -96,7 +96,8 @@ function GenerarGastos({ api, unidades, onGenerado }) {
       <p className="total-gastos">Total del mes: <b>{clp(total)}</b> entre {unidades} departamentos</p>
       {!confirmar && <div className="acciones"><button className="btn">Revisar y generar</button></div>}
       {confirmar && (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar generación de gastos comunes">
+        <div className="aviso err" role="alertdialog" aria-label="Confirmar generación de gastos comunes"
+          onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
           <p>Se emitirán <b>{clp(total)}</b> a {unidades} departamentos por {periodo}. Un mes ya generado no se puede volver a generar. ¿Continuar?</p>
           <button type="button" className="btn" disabled={busy} onClick={generar}>Sí, generar</button>{" "}
           <button type="button" className="btn sec" onClick={() => setConfirmar(false)}>Volver</button>
@@ -123,7 +124,7 @@ function Periodos({ periodos, api }) {
           <thead><tr><th>Mes</th><th className="der">Emitido</th><th className="der">Por cobrar</th><th>Deptos</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
           <tbody>{periodos.map((p) => (
             <tr key={p.periodo}><td className="n">{p.periodo}</td><td className="der">{clp(p.emitido)}</td><td className="der">{clp(p.pendiente)}</td><td>{p.unidades}</td>
-              <td><button className="mini" disabled={busy === p.periodo} onClick={() => enviar(p.periodo)} aria-label={`Enviar el gasto común de ${p.periodo} por correo`}>Enviar por correo</button></td></tr>))}</tbody>
+              <td><button type="button" className="mini" disabled={busy === p.periodo} onClick={() => enviar(p.periodo)} aria-label={`Enviar el gasto común de ${p.periodo} por correo`}>Enviar por correo</button></td></tr>))}</tbody>
         </table>)}
       <Aviso msg={msg} />
     </section>
@@ -151,7 +152,7 @@ function Cartola({ api, onListo }) {
       <p className="ayuda">Archivo CSV con las columnas <code>fecha</code>, <code>descripcion</code>, <code>monto</code> y, si el banco lo da, <code>id</code>. Se buscan el RUT o el código de pago (CC-…) en la descripción y se abona a la deuda más antigua. Subir dos veces la misma cartola no duplica abonos.</p>
       <div className="campo">
         <label htmlFor="ca-archivo">Archivo de la cartola</label>
-        <input id="ca-archivo" type="file" accept=".csv,text/csv" onChange={(e) => setArchivo(e.target.files?.[0] || null)} />
+        <input id="ca-archivo" type="file" accept=".csv,text/csv" onChange={(e) => { setArchivo(e.target.files?.[0] || null); setMsg(null); setRes(null); }} />
       </div>
       <div className="acciones"><button className="btn" disabled={busy}>Conciliar</button></div>
       <Aviso msg={msg} />

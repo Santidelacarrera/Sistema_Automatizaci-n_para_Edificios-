@@ -32,7 +32,8 @@ else:
     host = u.hostname or "localhost"; port = u.port or 5432; db = (u.path or "/").lstrip("/") or "*"
     user = urllib.parse.unquote(u.username or ""); pw = urllib.parse.unquote(u.password)
     esc = lambda s: s.replace("\\", "\\\\").replace(":", "\\:")
-    netloc = f"{urllib.parse.quote(user, safe='')}@{host}:{port}"
+    host_url = f"[{host}]" if ":" in host else host
+    netloc = f"{urllib.parse.quote(user, safe='')}@{host_url}:{port}"
     print(urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, "")))
     print(f"{esc(host)}:{port}:{esc(db)}:{esc(user)}:{esc(pw)}")
 PY

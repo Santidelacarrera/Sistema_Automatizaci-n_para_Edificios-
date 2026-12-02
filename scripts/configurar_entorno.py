@@ -144,6 +144,13 @@ def validar_puerto(valor: str) -> str | None:
     return None if valor.isdigit() and 1 <= int(valor) <= 65535 else "El puerto debe ser un número entre 1 y 65535"
 
 
+def validar_dominio(valor: str) -> str | None:
+    d = re.sub(r"^https?://", "", (valor or "").strip(), flags=re.IGNORECASE).split("/")[0].lower()
+    if not d or " " in d or "." not in d or d == "localhost" or "ejemplo.cl" in d:
+        return "DOMINIO debe ser un dominio público real sin protocolo (ej. panel.miempresa.cl)"
+    return None
+
+
 # ---------- archivo .env ----------
 PLANTILLA = [
     "ENTORNO", "DATABASE_URL", "DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_PASSWORD",
@@ -410,9 +417,12 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
         entrada.info("  Sin clave: los mensajes se clasifican por palabras clave.")
 
     if v["ENTORNO"] == "produccion":
-        dominio_bruto = entrada.texto("DOMINIO público (sin https://, p. ej. panel.ejemplo.cl)", "panel.ejemplo.cl")
+        dominio_bruto = _pedir_valido(
+            entrada, "DOMINIO público (sin https://, p. ej. panel.miempresa.cl)",
+            validar_dominio, obligatorio=True,
+        )
         v["DOMINIO"] = re.sub(r"^https?://", "", dominio_bruto.strip(), flags=re.IGNORECASE).split("/")[0]
-        por_defecto_cors = f"https://{v['DOMINIO']}" if v["DOMINIO"] else "https://panel.ejemplo.cl"
+        por_defecto_cors = f"https://{v['DOMINIO']}"
     else:
         por_defecto_cors = "http://localhost:3000"
     v["CORS_ORIGINS"] = entrada.texto("CORS_ORIGINS (dirección del panel, separadas por coma)", por_defecto_cors)
@@ -476,6 +486,8 @@ def ejecutar(entrada: Entrada, ruta_env: Path = RAIZ / ".env", raiz: Path = RAIZ
         for ruta, ok in estado.items():
             entrada.info(f"  {'✔' if ok else '✖'} {ruta} {'ignorado por Git' if ok else 'NO ignorado'}")
     entrada.info("\nSiguiente paso: python scripts/verificar_conexiones.py")
+    if valores.get("ENTORNO") == "produccion":
+        entrada.info("Luego valide el despliegue con: python scripts/pre_deploy_check.py --prod")
     return 0
 
 

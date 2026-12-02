@@ -186,10 +186,28 @@ async def pagos_webhook(
             TransaccionPasarela.proveedor == prov,
             TransaccionPasarela.orden_compra == orden,
         ).with_for_update())
+    if not tx and prov == "mercadopago" and token and settings.mercadopago_access_token:
+        import httpx
+        from urllib.parse import quote
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                resp_mp = client.get(
+                    f"https://api.mercadopago.com/v1/payments/{quote(token, safe='')}",
+                    headers={"Authorization": f"Bearer {settings.mercadopago_access_token}"},
+                )
+                if resp_mp.is_success:
+                    ext_ref = str((resp_mp.json() or {}).get("external_reference") or "").strip()
+                    if ext_ref:
+                        tx = db.scalar(select(TransaccionPasarela).where(
+                            TransaccionPasarela.proveedor == "mercadopago",
+                            TransaccionPasarela.orden_compra == ext_ref,
+                        ).with_for_update())
+        except Exception:
+            tx = None
     if not tx:
         raise HTTPException(404, "Transacción no encontrada")
     if tx.estado == "iniciada":
-        payment_gateways.confirmar_y_liquidar(db, tx)
+        payment_gateways.confirmar_y_liquidar(db, tx, payment_id=(token if prov == "mercadopago" else ""))
         db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
                       payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
         db.commit()

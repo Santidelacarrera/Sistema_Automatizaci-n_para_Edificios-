@@ -13,7 +13,7 @@ Siga en este orden; casi siempre es uno de los primeros tres.
 2. **¿Qué dice la bitácora?** Panel → Portón. Cada lectura muestra por qué abrió o no: «Credencial desconocida», «faltó la patente», «el sticker pertenece a otro vehículo», «fuera de horario», etc.
 3. **¿Es el modo de acceso?** Si el modo es *Sticker y patente* y la cámara no lee la patente (suciedad, luz, lluvia), el portón no abre. Solución rápida: Administración → Acceso → cambiar a *Sólo sticker* mientras se limpia o ajusta la cámara. Anote el cambio y vuélvalo a *Sticker y patente* después.
 4. **¿Llegan lecturas del lector?** Si en el Portón no aparece nada al pasar un sticker: el lector, el ESP32 o la red están caídos. Revise la alimentación del equipo y el cable de red. El ESP32 se reinicia solo ante fallos; si sigue mudo, desconecte y conecte la alimentación.
-5. **¿Aparece «No autorizado» o error 401?** La clave del lector no coincide (se rotó o se cambió). Administración → Acceso → *Generar clave nueva* y cárguela en el lector (`config_local.py`).
+5. **¿Aparece «No autorizado» o error 401?** La clave del lector no coincide (se rotó o se cambió). Administración → Acceso → *Rotar clave de lectores* (`POST /edificios/{id}/dispositivos/rotar-clave`) y cárguela en el lector (`config_local.py`) y en `LPR_DEVICE_KEY` de `.env` si usa cámara LPR.
 6. **Apertura manual:** el portón debe conservar siempre su llave o control manual. El sistema abre sólo con una respuesta afirmativa del servidor; si el servidor o la red fallan, el portón **no abre solo** a propósito.
 
 ## El sistema no responde
@@ -25,7 +25,7 @@ Siga en este orden; casi siempre es uno de los primeros tres.
 6. Reinicio general: `docker compose restart api worker beat`. Los datos no se pierden: están en la base.
 
 ## Los avisos por WhatsApp o correo no salen
-- Panel → Administración muestra el **diagnóstico**: qué canales están configurados. «No configurado» indica la variable que falta en `.env`.
+- Panel → **Administración → Sistema** muestra el **diagnóstico**: qué canales están configurados. «No configurado» indica la variable que falta en `.env`.
 - WhatsApp: en Evolution API, la instancia debe estar conectada (si se cerró la sesión, vuelva a escanear el QR). Después de reiniciar el servidor de Evolution verifique que el webhook siga apuntando a `https://TU-DOMINIO/webhooks/whatsapp` con la cabecera `X-Webhook-Token`.
 - Correo: pruebe las credenciales SMTP con `python scripts/verificar_conexiones.py`.
 - Las tareas de envío van por una cola: `docker compose logs --tail=100 worker` dice qué falló y cuántas veces se reintentó.
@@ -47,9 +47,10 @@ Siga en este orden; casi siempre es uno de los primeros tres.
 
 ## Actualizar el sistema
 1. Haga un respaldo (`scripts/respaldo_db.sh`).
-2. `git pull` en la rama aprobada y `docker compose up -d --build`. Las migraciones de la base corren solas al iniciar la API.
-3. Revise `/ready` y haga una lectura de prueba en el portón.
-4. Si algo falla: vuelva a la versión anterior (`git checkout <versión>` y `docker compose up -d --build`). Una migración nueva no siempre se puede deshacer: por eso el respaldo previo.
+2. `git pull` en la rama aprobada y valide con `python scripts/pre_deploy_check.py --prod`.
+3. `docker compose up -d --build` (agregue `--profile lpr` si usa el traductor LPR). Las migraciones de la base corren solas al iniciar la API.
+4. Revise `/ready` y haga una lectura de prueba en el portón.
+5. Si algo falla: vuelva a la versión anterior (`git checkout <versión>` y `docker compose up -d --build`). Una migración nueva no siempre se puede deshacer: por eso el respaldo previo.
 
 ## Seguridad: cuándo cambiar claves
 - **Al perder un lector o un equipo**, o si un técnico que tenía la clave deja de trabajar con ustedes: generar clave nueva de lectores.

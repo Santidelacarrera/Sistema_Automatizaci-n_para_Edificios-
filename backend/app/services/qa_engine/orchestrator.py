@@ -1,10 +1,12 @@
 """Orquestador del Motor Q&A Híbrido y Banco de Memoria Persistente."""
 import hashlib
+import logging
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...config import utcnow
+from ...config import settings, utcnow
 from ...memory_models import (
     AuditoriaConsultaIA,
     FragmentoConocimiento,
@@ -302,6 +304,29 @@ def responder_pregunta(
         clasificacion = "sin_respaldo"
     else:
         respuesta_final = "\n".join(partes)
+        if settings.anthropic_api_key:
+            try:
+                r_llm = httpx.post(
+                    "https://api.anthropic.com/v1/messages",
+                    timeout=12,
+                    follow_redirects=False,
+                    headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
+                    json={
+                        "model": settings.llm_model,
+                        "max_tokens": 350,
+                        "system": (
+                            "Redacta una respuesta breve y clara en español basada EXCLUSIVAMENTE en la evidencia "
+                            "verificada proporcionada. Cita las fuentes o memorias entre corchetes y nunca inventes cifras ni normas."
+                        ),
+                        "messages": [{"role": "user", "content": f"Pregunta: {pregunta[:400]}\n\nEvidencia:\n{respuesta_final[:6000]}"}],
+                    },
+                )
+                r_llm.raise_for_status()
+                sintesis = redactar_secretos(r_llm.json()["content"][0]["text"].strip())
+                if sintesis:
+                    respuesta_final = sintesis
+            except Exception as exc:
+                logging.getLogger("edificio.qa").warning("Fallback determinista en Q&A (%s)", exc.__class__.__name__)
 
     entidades_detectadas = [f"{e.entidad_tipo}:{e.entidad_clave}" for e in reversed(mems_ent[:2])]
     registrar_turno_sesion(db, sesion, "usuario", redactar_secretos(pregunta), entidades_detectadas)

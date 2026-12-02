@@ -11,13 +11,15 @@ export const MODOS = [
 function ClaveLectores({ api }) {
   const [confirmar, setConfirmar] = useState(false);
   const [clave, setClave] = useState(null);
+  const [copiado, setCopiado] = useState(false);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const rotar = async () => {
-    setBusy(true); setMsg(null);
+    if (busy) return;
+    setBusy(true); setMsg(null); setCopiado(false);
     try { setClave((await api.rotarClaveLectores()).device_key); setConfirmar(false); }
     catch (e) { setMsg(mensajeError(e.detail ?? e.message)); }
-    setBusy(false);
+    finally { setBusy(false); }
   };
   return (
     <section className="clave-lectores" aria-labelledby="clave-titulo">
@@ -27,8 +29,8 @@ function ClaveLectores({ api }) {
         <div role="status" className="aviso ok">
           <p>Nueva clave (se muestra una sola vez; cópiela ahora):</p>
           <p><code className="clave-visible">{clave}</code></p>
-          <button type="button" className="btn sec" onClick={() => navigator.clipboard?.writeText(clave).catch(() => {})}>Copiar</button>{" "}
-          <button type="button" className="btn sec" onClick={() => setClave(null)}>Ya la guardé</button>
+          <button type="button" className="btn sec" onClick={() => { navigator.clipboard?.writeText(clave).then(() => { setCopiado(true); setTimeout(() => setCopiado(false), 2000); }).catch(() => {}); }}>{copiado ? "Copiado" : "Copiar"}</button>{" "}
+          <button type="button" className="btn sec" onClick={() => { setClave(null); setCopiado(false); }}>Ya la guardé</button>
         </div>
       ) : confirmar ? (
         <div className="aviso err" role="alertdialog" aria-label="Confirmar cambio de clave" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
@@ -62,6 +64,7 @@ export default function AjustesAcceso({ api }) {
 
   const guardar = async (e) => {
     e.preventDefault();
+    if (busy) return;
     const err = {};
     const vCoinc = a.ventana_coincidencia_s;
     const vReb = a.antirrebote_s;
@@ -79,7 +82,7 @@ export default function AjustesAcceso({ api }) {
       }));
       setMsg({ ok: true, t: "Ajustes guardados. Rigen desde la próxima lectura." });
     } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
-    setBusy(false);
+    finally { setBusy(false); }
   };
 
   const modo = MODOS.find((m) => m.valor === a.modo_acceso);

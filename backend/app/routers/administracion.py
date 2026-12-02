@@ -14,7 +14,7 @@ import secrets
 
 from .. import validacion
 from ..db import get_db
-from ..models import Edificio, EspacioComun, Regla, Residente, Rol, Tag, Unidad
+from ..models import Edificio, EspacioComun, Regla, Residente, Rol, Tag, TipoTag, Unidad
 from ..models import EstadoTag, Evento, Vehiculo
 from ..operations_models import SegundoFactor
 from ..schemas import (AjustesAccesoIn, PruebaAlcanceIn, ReglaIn, ReglaPatch, ResidenteIn, ResidentePatch, TagIn,
@@ -54,6 +54,8 @@ def _ed(db: Session, user: Principal, edificio_id: str) -> Edificio:
     ed = db.get(Edificio, edificio_id)
     if not ed:
         raise HTTPException(404, "Edificio no existe")
+    if not ed.activo and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Edificio suspendido")
     return ed
 
 
@@ -74,18 +76,24 @@ def listar_residentes(edificio_id: str, user: Admin, db: Session = Depends(get_d
     ed = _ed(db, user, edificio_id)
     rows = db.execute(select(Residente, Unidad.numero).join(Unidad, Unidad.id == Residente.unidad_id)
                       .where(Residente.edificio_id == ed.id).order_by(Unidad.numero, Residente.nombre)).all()
+    mfa_activos = set(db.scalars(select(SegundoFactor.residente_id).where(
+        SegundoFactor.residente_id.in_([r.id for r, _ in rows]),
+        SegundoFactor.activo.is_(True),
+    ))) if rows else set()
     return [{"id": r.id, "nombre": r.nombre, "rut": validacion.rut_formato(r.rut), "email": r.email,
              "telefono": r.telefono, "unidad_id": r.unidad_id, "unidad": n, "rol": r.rol.value,
-             "activo": r.activo} for r, n in rows]
+             "activo": r.activo, "mfa_activo": r.id in mfa_activos} for r, n in rows]
 
 
 @router.post("/residentes", status_code=201)
 def crear_residente(edificio_id: str, body: ResidenteIn, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     try:
         r = administracion.crear_residente(db, ed, body.model_dump(exclude={"password"}), body.password)
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="residente.creado", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"id": r.id}
 
@@ -94,6 +102,7 @@ def crear_residente(edificio_id: str, body: ResidenteIn, user: Admin, db: Sessio
 def editar_residente(edificio_id: str, residente_id: int, body: ResidentePatch, user: Admin,
                      db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")
@@ -103,6 +112,7 @@ def editar_residente(edificio_id: str, residente_id: int, body: ResidentePatch, 
         administracion.editar_residente(db, ed, r, _cambios(body, excluir=("password",)), body.password)
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="residente.editado", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"id": r.id}
 
@@ -135,6 +145,7 @@ def _tag_del_edificio(db: Session, ed: Edificio, tag_id: int) -> Tag:
 @router.post("/tags/{tag_id}/activar")
 def activar_tag(edificio_id: str, tag_id: int, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     try:
         t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id), EstadoTag.activo.value)
     except AdminError as e:
@@ -147,6 +158,7 @@ def activar_tag(edificio_id: str, tag_id: int, user: Admin, db: Session = Depend
 def perder_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: Session = Depends(get_db)):
     """Marca el sticker como perdido: deja de abrir desde la siguiente lectura."""
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     try:
         t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
                                               EstadoTag.perdido.value, body.motivo)
@@ -159,6 +171,7 @@ def perder_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: 
 @router.post("/tags/{tag_id}/bloquear")
 def bloquear_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     try:
         t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
                                               EstadoTag.bloqueado.value, body.motivo)
@@ -168,10 +181,20 @@ def bloquear_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db
     return {"id": t.id, "estado": t.estado}
 
 
+def _validar_tag_para_vehiculo(tag: Tag) -> None:
+    if tag.tipo != TipoTag.vehicular:
+        raise HTTPException(422, "Solo se pueden vincular tags vehiculares a un vehículo")
+    if tag.estado != EstadoTag.activo.value:
+        raise HTTPException(409, "El sticker debe estar activo para vincularlo a un vehículo")
+
+
 @router.post("/tags/{tag_id}/reasignar")
 def reasignar_tag(edificio_id: str, tag_id: int, body: TagReasignar, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     t = _tag_del_edificio(db, ed, tag_id)
+    if body.vehiculo_id is not None:
+        _validar_tag_para_vehiculo(t)
     try:
         administracion.reasignar_tag(db, ed, t, body.unidad_id, body.residente_id, body.vehiculo_id)
     except AdminError as e:
@@ -183,7 +206,9 @@ def reasignar_tag(edificio_id: str, tag_id: int, body: TagReasignar, user: Admin
 @router.post("/tags/{tag_id}/vincular")
 def vincular_tag(edificio_id: str, tag_id: int, body: TagVincular, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     t = _tag_del_edificio(db, ed, tag_id)
+    _validar_tag_para_vehiculo(t)
     try:
         administracion.vincular_sticker(db, ed, t, body.vehiculo_id)
     except AdminError as e:
@@ -195,6 +220,7 @@ def vincular_tag(edificio_id: str, tag_id: int, body: TagVincular, user: Admin, 
 @router.post("/tags/{tag_id}/desvincular")
 def desvincular_tag(edificio_id: str, tag_id: int, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     t = administracion.desvincular_sticker(db, ed, _tag_del_edificio(db, ed, tag_id))
     db.commit()
     return {"id": t.id}
@@ -231,6 +257,7 @@ def ver_ajustes(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
 @router.patch("/ajustes-acceso")
 def cambiar_ajustes(edificio_id: str, body: AjustesAccesoIn, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     cambios = _cambios(body)
     for campo, valor in cambios.items():
         setattr(ed, campo, valor)
@@ -246,6 +273,7 @@ def asignar_tag(edificio_id: str, body: TagIn, user: Admin, db: Session = Depend
         t = administracion.alta_tag(db, ed, body.model_dump())
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="tag.asignado", payload={"tag_id": t.id, "por": user.residente_id}))
     db.commit()
     return {"id": t.id}
 
@@ -260,6 +288,7 @@ def editar_tag(edificio_id: str, tag_id: int, body: TagPatch, user: Admin, db: S
         administracion.editar_tag(db, ed, t, _cambios(body, nulos_ok=("residente_id",)))
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="tag.editado", payload={"tag_id": t.id, "por": user.residente_id}))
     db.commit()
     return {"id": t.id, "activo": t.activo}
 
@@ -288,6 +317,7 @@ def crear_regla(edificio_id: str, body: ReglaIn, user: Admin, db: Session = Depe
         r = administracion.validar_y_guardar_regla(db, ed, None, body.model_dump())
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="regla.creada", payload={"regla_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"id": r.id}
 
@@ -303,6 +333,7 @@ def editar_regla(edificio_id: str, regla_id: int, body: ReglaPatch, user: Admin,
         administracion.validar_y_guardar_regla(db, ed, r, _cambios(body))
     except AdminError as e:
         _responder_error(db, e)
+    db.add(Evento(edificio_id=ed.id, tipo="regla.editada", payload={"regla_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"id": r.id, "activa": r.activa}
 
@@ -311,6 +342,7 @@ def editar_regla(edificio_id: str, regla_id: int, body: ReglaPatch, user: Admin,
 def rotar_clave_dispositivo(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     """Genera una nueva X-Device-Key. Se muestra una sola vez; los lectores con la anterior quedan sin acceso."""
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     clave = secrets.token_urlsafe(32)
     ed.device_api_key = hash_clave_dispositivo(clave)
     db.add(Evento(edificio_id=ed.id, tipo="dispositivos.clave_rotada", payload={"por": user.residente_id}))

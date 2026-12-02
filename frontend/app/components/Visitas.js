@@ -42,7 +42,7 @@ export default function Visitas({ visitas, data, api }) {
             <div><b>{v.nombre}</b><span>{hm(v.desde)} a {hm(v.hasta)} · {ETQ[v.estado] || v.estado}</span></div>
             {v.usa_estacionamiento ? (v.patente ? <Placa valor={v.patente} pequena /> : <span className="sin-pat">Estaciona, sin patente</span>) : <span className="sin-pat">A pie</span>}
             {api && (v.estado === "reservada" || v.estado === "llego") && (
-              <button className="mini" onClick={() => verQr(v)} aria-expanded={abierto?.id === v.id}>{abierto?.id === v.id ? "Ocultar QR" : "Ver QR"}</button>)}
+              <button type="button" className="mini" onClick={() => verQr(v)} aria-expanded={abierto?.id === v.id}>{abierto?.id === v.id ? "Ocultar QR" : "Ver QR"}</button>)}
             {abierto?.id === v.id && <img className="qr-en-lista" src={abierto.url} alt={`Código QR de ${v.nombre}`} width={140} height={140} />}
           </li>
         ))}

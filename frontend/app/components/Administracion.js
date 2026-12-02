@@ -3,6 +3,7 @@ import { erroresRegla, erroresResidente, mensajeError } from "../../lib/validar"
 
 import AjustesAcceso from "./AjustesAcceso";
 import PruebaAlcance from "./PruebaAlcance";
+import { Cargando } from "./ui";
 
 const SECCIONES = [["residentes", "Residentes"], ["tags", "Tags RFID"], ["reglas", "Reglas"], ["acceso", "Acceso"], ["alcance", "Prueba de alcance"]];
 const ROLES = { residente: "Residente", admin: "Administrador", conserje: "Conserje" };
@@ -33,7 +34,7 @@ function Campo({ id, label, error, children, ayuda }) {
 }
 
 function Residentes({ api, data }) {
-  const [lista, setLista] = useState([]);
+  const [lista, setLista] = useState(null);
   const [form, setForm] = useState(VACIO_RESIDENTE);
   const [editando, setEditando] = useState(null); // id del residente en edición
   const [errores, setErrores] = useState({});
@@ -41,7 +42,7 @@ function Residentes({ api, data }) {
   const [busy, setBusy] = useState(false);
 
   const cargar = async () => setLista(await api.residentes());
-  useEffect(() => { cargar().catch((e) => setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { cargar().catch((e) => { setLista([]); setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const editar = (r) => {
     setEditando(r.id); setErrores({}); setMsg(null);
@@ -113,24 +114,29 @@ function Residentes({ api, data }) {
 
   return (
     <div className="admin-seccion">
-      <table className="tabla">
-        <thead><tr><th>Nombre</th><th>RUT</th><th>Depto</th><th>Rol</th><th>Estado</th><th><span className="sr">Acción</span></th></tr></thead>
-        <tbody>{lista.map((r) => (
-          <tr key={r.id} className={r.activo ? "" : "inactivo"}>
-            <td>{r.nombre}</td><td>{r.rut}</td><td className="n">{r.unidad}</td>
-            <td>{ROLES[r.rol] || r.rol}</td><td>{r.activo ? "Activo" : "Dado de baja"}</td>
-            <td><button className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>
-              {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => exportarDatos(r)}>Exportar datos</button>}
-              {api.operar && r.activo && r.rol !== "superadmin" && (
-                <button type="button" className="mini" disabled={busy} onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
-              )}
-              {api.operar && r.activo && r.rol !== "superadmin" && (
-                <button type="button" className="mini" disabled={busy} onClick={() => setConfirmarAnon(r)}>Anonimizar</button>
-              )}</td>
-          </tr>))}</tbody>
-      </table>
+      {lista === null ? <Cargando /> : lista.length === 0 ? (
+        <p className="vacio">No hay residentes registrados todavía.</p>
+      ) : (
+        <table className="tabla">
+          <thead><tr><th>Nombre</th><th>RUT</th><th>Depto</th><th>Rol</th><th>Estado</th><th><span className="sr">Acción</span></th></tr></thead>
+          <tbody>{lista.map((r) => (
+            <tr key={r.id} className={r.activo ? "" : "inactivo"}>
+              <td>{r.nombre}</td><td>{r.rut}</td><td className="n">{r.unidad}</td>
+              <td>{ROLES[r.rol] || r.rol}</td><td>{r.activo ? "Activo" : "Dado de baja"}</td>
+              <td><button type="button" className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>
+                {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => exportarDatos(r)}>Exportar datos</button>}
+                {api.operar && r.activo && r.rol !== "superadmin" && (
+                  <button type="button" className="mini" disabled={busy} onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
+                )}
+                {api.operar && r.activo && r.rol !== "superadmin" && (
+                  <button type="button" className="mini" disabled={busy} onClick={() => setConfirmarAnon(r)}>Anonimizar</button>
+                )}</td>
+            </tr>))}</tbody>
+        </table>
+      )}
       {resetMfaTarget && (
-        <form className="aviso" role="dialog" aria-label="Confirmar reseteo de MFA" onSubmit={ejecutarResetMfa}>
+        <form className="aviso" role="dialog" aria-label="Confirmar reseteo de MFA" onSubmit={ejecutarResetMfa}
+          onKeyDown={(e) => { if (e.key === "Escape") { setResetMfaTarget(null); setAdminPassMfa(""); } }}>
           <p>Resetear segundo factor (TOTP) de <b>{resetMfaTarget.nombre}</b>. Su sesión actual quedará cerrada.</p>
           <label>Tu contraseña de administrador
             <input type="password" value={adminPassMfa} onChange={(e) => setAdminPassMfa(e.target.value)} required autoComplete="current-password" />
@@ -140,7 +146,8 @@ function Residentes({ api, data }) {
         </form>
       )}
       {confirmarAnon && (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar anonimización">
+        <div className="aviso err" role="alertdialog" aria-label="Confirmar anonimización"
+          onKeyDown={(e) => { if (e.key === "Escape") setConfirmarAnon(null); }}>
           <p>¿Anonimizar definitivamente a <b>{confirmarAnon.nombre}</b>? Se borrarán sus datos identificables y perderá el acceso. Esta acción no se puede deshacer.</p>
           <button type="button" className="btn peligro" disabled={busy} onClick={() => ejecutarAnonimizar(confirmarAnon)}>Confirmar anonimización</button>{" "}
           <button type="button" className="btn sec" onClick={() => setConfirmarAnon(null)}>Cancelar</button>
@@ -151,25 +158,25 @@ function Residentes({ api, data }) {
         <h3 id="form-residente">{editando ? "Editar residente" : "Nuevo residente"}</h3>
         <div className="grilla-form">
           <Campo id="res-nombre" label="Nombre completo" error={errores.nombre}>
-            <input id="res-nombre" value={form.nombre} onChange={set("nombre")} aria-invalid={!!errores.nombre} /></Campo>
+            <input id="res-nombre" value={form.nombre} onChange={set("nombre")} aria-invalid={!!errores.nombre} aria-describedby={errores.nombre ? "res-nombre-error" : undefined} /></Campo>
           <Campo id="res-rut" label="RUT" error={errores.rut} ayuda="Con puntos y guion, ej. 12.345.678-5">
-            <input id="res-rut" value={form.rut} onChange={set("rut")} aria-invalid={!!errores.rut} inputMode="text" /></Campo>
+            <input id="res-rut" value={form.rut} onChange={set("rut")} aria-invalid={!!errores.rut} aria-describedby={errores.rut ? "res-rut-error" : "res-rut-ayuda"} inputMode="text" /></Campo>
           <Campo id="res-unidad" label="Departamento" error={errores.unidad_id}>
-            <select id="res-unidad" value={form.unidad_id} onChange={set("unidad_id")} aria-invalid={!!errores.unidad_id}>
+            <select id="res-unidad" value={form.unidad_id} onChange={set("unidad_id")} aria-invalid={!!errores.unidad_id} aria-describedby={errores.unidad_id ? "res-unidad-error" : undefined}>
               <option value="">Elige…</option>
               {data.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
             </select></Campo>
           <Campo id="res-email" label="Correo" error={errores.email}>
-            <input id="res-email" type="email" value={form.email} onChange={set("email")} aria-invalid={!!errores.email} /></Campo>
+            <input id="res-email" type="email" value={form.email} onChange={set("email")} aria-invalid={!!errores.email} aria-describedby={errores.email ? "res-email-error" : undefined} /></Campo>
           <Campo id="res-telefono" label="Teléfono WhatsApp" error={errores.telefono} ayuda="Celular de 9 dígitos; se completa con +56">
-            <input id="res-telefono" type="tel" value={form.telefono} onChange={set("telefono")} aria-invalid={!!errores.telefono} /></Campo>
+            <input id="res-telefono" type="tel" value={form.telefono} onChange={set("telefono")} aria-invalid={!!errores.telefono} aria-describedby={errores.telefono ? "res-telefono-error" : "res-telefono-ayuda"} /></Campo>
           <Campo id="res-rol" label="Rol">
             <select id="res-rol" value={form.rol} onChange={set("rol")}>
               {Object.entries(ROLES).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
             </select></Campo>
           <Campo id="res-password" label={editando ? "Nueva contraseña (opcional)" : "Contraseña (opcional)"} error={errores.password}
             ayuda="Sin contraseña no podrá entrar a la app todavía.">
-            <input id="res-password" type="password" value={form.password} onChange={set("password")} autoComplete="new-password" aria-invalid={!!errores.password} /></Campo>
+            <input id="res-password" type="password" value={form.password} onChange={set("password")} autoComplete="new-password" aria-invalid={!!errores.password} aria-describedby={errores.password ? "res-password-error" : "res-password-ayuda"} /></Campo>
           {editando && (
             <label className="chk"><input type="checkbox" checked={form.activo} onChange={set("activo")} />Activo (desmarcar para dar de baja)</label>
           )}
@@ -185,7 +192,7 @@ function Residentes({ api, data }) {
 }
 
 function Tags({ api, data }) {
-  const [lista, setLista] = useState([]);
+  const [lista, setLista] = useState(null);
   const [form, setForm] = useState({ unidad_id: "", uid: "", tipo: "vehicular", residente_id: "" });
   const [errores, setErrores] = useState({});
   const [msg, setMsg] = useState(null);
@@ -194,7 +201,7 @@ function Tags({ api, data }) {
 
   const cargar = async () => setLista(await api.tags());
   useEffect(() => {
-    cargar().catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+    cargar().catch((x) => { setLista([]); setMsg({ ok: false, t: mensajeError(x) }); });
     api.residentes().then(setResidentes).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -233,31 +240,35 @@ function Tags({ api, data }) {
 
   return (
     <div className="admin-seccion">
-      <table className="tabla">
-        <thead><tr><th>UID</th><th>Tipo</th><th>Depto</th><th>Residente</th><th>Estado</th><th><span className="sr">Acciones</span></th></tr></thead>
-        <tbody>{lista.map((t) => (
-          <tr key={t.id} className={t.activo ? "" : "inactivo"}>
-            <td><code>{t.uid}</code></td><td>{t.tipo === "vehicular" ? "Vehicular" : "Peatonal"}</td>
-            <td className="n">{t.unidad}</td><td>{t.residente || <span className="sin-pat">Sin asignar</span>}</td>
-            <td>{t.activo ? "Activo" : "Desactivado"}</td>
-            <td className="acc">
-              <button className="mini" disabled={busy} onClick={() => cambiar(t, { activo: !t.activo }, t.activo ? "Tag desactivado: ya no abre el portón." : "Tag reactivado.")}>
-                {t.activo ? "Desactivar" : "Reactivar"}</button>
-              {t.residente_id && <button className="mini" disabled={busy} onClick={() => cambiar(t, { residente_id: null }, "Tag desvinculado del residente.")}>Desvincular</button>}
-            </td>
-          </tr>))}</tbody>
-      </table>
+      {lista === null ? <Cargando /> : lista.length === 0 ? (
+        <p className="vacio">No hay tags registrados todavía.</p>
+      ) : (
+        <table className="tabla">
+          <thead><tr><th>UID</th><th>Tipo</th><th>Depto</th><th>Residente</th><th>Estado</th><th><span className="sr">Acciones</span></th></tr></thead>
+          <tbody>{lista.map((t) => (
+            <tr key={t.id} className={t.activo ? "" : "inactivo"}>
+              <td><code>{t.uid}</code></td><td>{t.tipo === "vehicular" ? "Vehicular" : "Peatonal"}</td>
+              <td className="n">{t.unidad}</td><td>{t.residente || <span className="sin-pat">Sin asignar</span>}</td>
+              <td>{t.activo ? "Activo" : "Desactivado"}</td>
+              <td className="acc">
+                <button type="button" className="mini" disabled={busy} onClick={() => cambiar(t, { activo: !t.activo }, t.activo ? "Tag desactivado: ya no abre el portón." : "Tag reactivado.")}>
+                  {t.activo ? "Desactivar" : "Reactivar"}</button>
+                {t.residente_id && <button type="button" className="mini" disabled={busy} onClick={() => cambiar(t, { residente_id: null }, "Tag desvinculado del residente.")}>Desvincular</button>}
+              </td>
+            </tr>))}</tbody>
+        </table>
+      )}
 
       <form className="form-admin" onSubmit={alta} noValidate aria-labelledby="form-tag">
         <h3 id="form-tag">Registrar tag</h3>
         <div className="grilla-form">
           <Campo id="tag-unidad" label="Departamento" error={errores.unidad_id}>
-            <select id="tag-unidad" value={form.unidad_id} onChange={(e) => setForm({ ...form, unidad_id: e.target.value, residente_id: "" })} aria-invalid={!!errores.unidad_id}>
+            <select id="tag-unidad" value={form.unidad_id} onChange={(e) => setForm({ ...form, unidad_id: e.target.value, residente_id: "" })} aria-invalid={!!errores.unidad_id} aria-describedby={errores.unidad_id ? "tag-unidad-error" : undefined}>
               <option value="">Elige…</option>
               {data.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
             </select></Campo>
           <Campo id="tag-uid" label="UID del tag" error={errores.uid} ayuda={form.tipo === "vehicular" ? "EPC-96 (24 hex, ej. E2801170000000000000C401)" : "Hexadecimal, ej. 04A1B2C3"}>
-            <input id="tag-uid" maxLength={form.tipo === "vehicular" ? 24 : 20} value={form.uid} onChange={(e) => setForm({ ...form, uid: e.target.value.toUpperCase() })} aria-invalid={!!errores.uid} /></Campo>
+            <input id="tag-uid" maxLength={form.tipo === "vehicular" ? 24 : 20} value={form.uid} onChange={(e) => setForm({ ...form, uid: e.target.value.toUpperCase() })} aria-invalid={!!errores.uid} aria-describedby={errores.uid ? "tag-uid-error" : "tag-uid-ayuda"} /></Campo>
           <Campo id="tag-tipo" label="Tipo">
             <select id="tag-tipo" value={form.tipo} onChange={(e) => setForm({ ...form, tipo: e.target.value })}>
               <option value="vehicular">Vehicular (portón, 10 a 15 m)</option>
@@ -276,8 +287,22 @@ function Tags({ api, data }) {
   );
 }
 
+function formatoParamsRegla(tipo, params) {
+  const p = params || {};
+  if (tipo === "horario") return `${p.desde || "—"} a ${p.hasta || "—"}`;
+  if (tipo === "max_por_mes") return `Máx. ${p.max ?? "—"} al mes`;
+  if (tipo === "bloquear_morosos") return `Deuda máx. $${Number(p.deuda_max || 0).toLocaleString("es-CL")}`;
+  if (tipo === "anticipacion") {
+    const partes = [];
+    if (p.min_horas !== undefined && p.min_horas !== null) partes.push(`Mín. ${p.min_horas} h`);
+    if (p.max_dias !== undefined && p.max_dias !== null) partes.push(`Máx. ${p.max_dias} d`);
+    return partes.join(" · ") || "—";
+  }
+  return JSON.stringify(p);
+}
+
 function Reglas({ api }) {
-  const [lista, setLista] = useState([]);
+  const [lista, setLista] = useState(null);
   const [espacios, setEspacios] = useState([]);
   const [form, setForm] = useState({ accion: "", tipo: "horario", desde: "10:00", hasta: "22:00", max: "2", deuda_max: "0", min_horas: "", max_dias: "" });
   const [errores, setErrores] = useState({});
@@ -286,7 +311,7 @@ function Reglas({ api }) {
 
   const cargar = async () => setLista(await api.reglas());
   useEffect(() => {
-    cargar().catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+    cargar().catch((x) => { setLista([]); setMsg({ ok: false, t: mensajeError(x) }); });
     api.espacios().then((e) => { setEspacios(e); if (e[0]) setForm((f) => ({ ...f, accion: e[0].accion })); }).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -324,21 +349,25 @@ function Reglas({ api }) {
 
   return (
     <div className="admin-seccion">
-      <table className="tabla">
-        <thead><tr><th>Espacio</th><th>Regla</th><th>Detalle</th><th>Estado</th><th><span className="sr">Acción</span></th></tr></thead>
-        <tbody>{lista.map((r) => (
-          <tr key={r.id} className={r.activa ? "" : "inactivo"}>
-            <td>{nombreEspacio(r.accion)}</td><td>{TIPO_REGLA[r.tipo] || r.tipo}</td>
-            <td><code>{JSON.stringify(r.params)}</code></td><td>{r.activa ? "Vigente" : "En pausa"}</td>
-            <td><button className="mini" disabled={busy} onClick={() => activar(r)}>{r.activa ? "Pausar" : "Activar"}</button></td>
-          </tr>))}</tbody>
-      </table>
+      {lista === null ? <Cargando filas={2} /> : lista.length === 0 ? (
+        <p className="vacio">No hay reglas configuradas todavía.</p>
+      ) : (
+        <table className="tabla">
+          <thead><tr><th>Espacio</th><th>Regla</th><th>Detalle</th><th>Estado</th><th><span className="sr">Acción</span></th></tr></thead>
+          <tbody>{lista.map((r) => (
+            <tr key={r.id} className={r.activa ? "" : "inactivo"}>
+              <td>{nombreEspacio(r.accion)}</td><td>{TIPO_REGLA[r.tipo] || r.tipo}</td>
+              <td>{formatoParamsRegla(r.tipo, r.params)}</td><td>{r.activa ? "Vigente" : "En pausa"}</td>
+              <td><button type="button" className="mini" disabled={busy} onClick={() => activar(r)}>{r.activa ? "Pausar" : "Activar"}</button></td>
+            </tr>))}</tbody>
+        </table>
+      )}
 
       <form className="form-admin" onSubmit={alta} noValidate aria-labelledby="form-regla">
         <h3 id="form-regla">Nueva regla</h3>
         <div className="grilla-form">
           <Campo id="regla-espacio" label="Espacio común" error={errores.accion}>
-            <select id="regla-espacio" value={form.accion} onChange={(e) => setForm({ ...form, accion: e.target.value })}>
+            <select id="regla-espacio" value={form.accion} onChange={(e) => setForm({ ...form, accion: e.target.value })} aria-invalid={!!errores.accion} aria-describedby={errores.accion ? "regla-espacio-error" : undefined}>
               {espacios.map((e) => <option key={e.id} value={e.accion}>{e.nombre}</option>)}
             </select></Campo>
           <Campo id="regla-tipo" label="Tipo de regla">
@@ -347,15 +376,15 @@ function Reglas({ api }) {
             </select></Campo>
           {form.tipo === "horario" && (<>
             <Campo id="regla-desde" label="Desde"><input id="regla-desde" type="time" value={form.desde} onChange={(e) => setForm({ ...form, desde: e.target.value })} /></Campo>
-            <Campo id="regla-hasta" label="Hasta" error={errores.hasta}><input id="regla-hasta" type="time" value={form.hasta} onChange={(e) => setForm({ ...form, hasta: e.target.value })} aria-invalid={!!errores.hasta} /></Campo>
+            <Campo id="regla-hasta" label="Hasta" error={errores.hasta}><input id="regla-hasta" type="time" value={form.hasta} onChange={(e) => setForm({ ...form, hasta: e.target.value })} aria-invalid={!!errores.hasta} aria-describedby={errores.hasta ? "regla-hasta-error" : undefined} /></Campo>
           </>)}
           {form.tipo === "max_por_mes" && (
-            <Campo id="regla-max" label="Máximo de usos por mes" error={errores.max}><input id="regla-max" type="number" min="1" max="31" value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} aria-invalid={!!errores.max} /></Campo>)}
+            <Campo id="regla-max" label="Máximo de usos por mes" error={errores.max}><input id="regla-max" type="number" min="1" max="31" value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} aria-invalid={!!errores.max} aria-describedby={errores.max ? "regla-max-error" : undefined} /></Campo>)}
           {form.tipo === "bloquear_morosos" && (
-            <Campo id="regla-deuda" label="Deuda máxima permitida ($)" error={errores.deuda_max} ayuda="0 = sin ninguna deuda"><input id="regla-deuda" type="number" min="0" value={form.deuda_max} onChange={(e) => setForm({ ...form, deuda_max: e.target.value })} aria-invalid={!!errores.deuda_max} /></Campo>)}
+            <Campo id="regla-deuda" label="Deuda máxima permitida ($)" error={errores.deuda_max} ayuda="0 = sin ninguna deuda"><input id="regla-deuda" type="number" min="0" value={form.deuda_max} onChange={(e) => setForm({ ...form, deuda_max: e.target.value })} aria-invalid={!!errores.deuda_max} aria-describedby={errores.deuda_max ? "regla-deuda-error" : "regla-deuda-ayuda"} /></Campo>)}
           {form.tipo === "anticipacion" && (<>
-            <Campo id="regla-min" label="Anticipación mínima (horas)" error={errores.min_horas}><input id="regla-min" type="number" min="0" max="8760" value={form.min_horas} onChange={(e) => setForm({ ...form, min_horas: e.target.value })} aria-invalid={!!errores.min_horas} /></Campo>
-            <Campo id="regla-max-dias" label="Anticipación máxima (días)" error={errores.max_dias}><input id="regla-max-dias" type="number" min="1" max="365" value={form.max_dias} onChange={(e) => setForm({ ...form, max_dias: e.target.value })} aria-invalid={!!errores.max_dias} /></Campo>
+            <Campo id="regla-min" label="Anticipación mínima (horas)" error={errores.min_horas}><input id="regla-min" type="number" min="0" max="8760" value={form.min_horas} onChange={(e) => setForm({ ...form, min_horas: e.target.value })} aria-invalid={!!errores.min_horas} aria-describedby={errores.min_horas ? "regla-min-error" : undefined} /></Campo>
+            <Campo id="regla-max-dias" label="Anticipación máxima (días)" error={errores.max_dias}><input id="regla-max-dias" type="number" min="1" max="365" value={form.max_dias} onChange={(e) => setForm({ ...form, max_dias: e.target.value })} aria-invalid={!!errores.max_dias} aria-describedby={errores.max_dias ? "regla-max-dias-error" : undefined} /></Campo>
           </>)}
         </div>
         <div className="acciones"><button className="btn" disabled={busy}>Crear regla</button></div>
@@ -368,15 +397,19 @@ function Reglas({ api }) {
 function Sistema({ api }) {
   const [diag, setDiag] = useState(null);
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const cargar = async () => {
+    if (busy) return;
+    setBusy(true);
     try { setDiag(await api.operar("GET", "/diagnostico")); setErr(""); }
     catch (e) { setErr(mensajeError(e.detail ?? e.message)); }
+    finally { setBusy(false); }
   };
   useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="admin-seccion">
       <h3>Diagnóstico operativo del edificio</h3>
-      <button type="button" className="btn sec" onClick={cargar}>Actualizar diagnóstico</button>
+      <button type="button" className="btn sec" disabled={busy} onClick={cargar}>Actualizar diagnóstico</button>
       {err && <p role="alert" className="aviso err">{err}</p>}
       {!diag && !err && <p role="status">Cargando diagnóstico…</p>}
       {diag && (<>
@@ -410,7 +443,7 @@ export default function Administracion({ api, data }) {
       </header>
       <nav className="subtabs" aria-label="Sección de administración">
         {secciones.map(([k, t]) => (
-          <button key={k} className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>{t}</button>))}
+          <button key={k} type="button" className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>{t}</button>))}
       </nav>
       {seccion === "residentes" && <Residentes api={api} data={data} />}
       {seccion === "tags" && <Tags api={api} data={data} />}

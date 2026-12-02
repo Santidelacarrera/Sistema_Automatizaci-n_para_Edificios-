@@ -214,7 +214,12 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
     ):
         inc_rel = inc_map.get(ot.incidencia_id)
         prio = inc_rel.prioridad if inc_rel else "normal"
-        candidato = next((p for p in prov_activos if p.id == ot.proveedor_id or (p.servicio or "").lower() in (ot.detalle or "").lower()), prov_activos[0] if prov_activos else None)
+        det_low = (ot.detalle or "").lower()
+        candidato = (
+            next((p for p in prov_activos if p.id == ot.proveedor_id), None)
+            or next((p for p in prov_activos if p.servicio and p.servicio.strip().lower() in det_low), None)
+            or (prov_activos[0] if prov_activos else None)
+        )
         optimizacion_tareas.append({
             "orden_id": ot.id,
             "detalle": ot.detalle,
@@ -309,6 +314,7 @@ def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_r
             r = httpx.post(
                 "https://api.anthropic.com/v1/messages",
                 timeout=12,
+                follow_redirects=False,
                 headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
                 json={
                     "model": settings.llm_model,

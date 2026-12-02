@@ -35,9 +35,10 @@ def verify_password(pw: str, stored: str) -> bool:
 
 
 def create_token(residente_id: int, edificio_id: str, rol: Rol, session_version: int = 0, mfa: bool = False) -> str:
-    exp = utcnow() + timedelta(minutes=settings.jwt_expire_minutes)
+    ahora = utcnow()
+    exp = ahora + timedelta(minutes=settings.jwt_expire_minutes)
     return jwt.encode({"sub": str(residente_id), "edificio_id": edificio_id,
-                       "rol": rol.value, "sv": session_version, "mfa": mfa, "iat": utcnow(), "exp": exp}, settings.jwt_secret, algorithm="HS256")
+                       "rol": rol.value, "sv": session_version, "mfa": mfa, "iat": ahora, "exp": exp}, settings.jwt_secret, algorithm="HS256")
 
 
 class Principal:
@@ -56,7 +57,8 @@ def autenticar_token(token: str, db: Session) -> Principal:
     r = db.get(Residente, residente_id)
     if not r or not r.activo:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario inactivo o inexistente")
-    if p.get("sv", 0) != r.session_version:
+    sv = p.get("sv", 0)
+    if not isinstance(sv, int) or isinstance(sv, bool) or sv != r.session_version:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sesión revocada")
     if p.get("purpose"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token restringido al alta de MFA")
@@ -107,6 +109,7 @@ def device_building(
 ) -> Edificio:
     """Autenticación de lectores ESP32: API key por edificio."""
     ed = db.get(Edificio, edificio_id)
-    if not ed or not ed.activo or not x_device_key or not hmac.compare_digest(ed.device_api_key, hash_clave_dispositivo(x_device_key)):
+    if (not ed or not ed.activo or not x_device_key or len(x_device_key) > 256
+            or not hmac.compare_digest(ed.device_api_key, hash_clave_dispositivo(x_device_key))):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Dispositivo no autorizado")
     return ed

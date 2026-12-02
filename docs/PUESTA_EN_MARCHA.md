@@ -105,22 +105,26 @@ Para el portón (stickers UHF, lector Wiegand y patentes) ver [docs/PORTON_UHF.m
 
 | Variable | Obligatoria | Para qué |
 |---|---|---|
-| `DB_PASSWORD` | sí (Docker) | Contraseña de PostgreSQL. |
-| `DATABASE_URL` | sí fuera de Docker | Ej. `postgresql+psycopg://usuario:clave@host:5432/edificios`. Por defecto SQLite (sólo desarrollo). |
-| `JWT_SECRET` | sí | Al menos 32 caracteres aleatorios. Generar con `python -c "import secrets;print(secrets.token_urlsafe(48))"`. |
-| `WHATSAPP_WEBHOOK_TOKEN` | sí si usas WhatsApp | Secreto compartido con Evolution API (cabecera `X-Webhook-Token`). Sin él, el webhook rechaza todo. |
-| `EVOLUTION_URL` | WhatsApp | URL base de Evolution API, sin barra final. |
-| `EVOLUTION_INSTANCE` | WhatsApp | Nombre de la instancia (ej. `edificio-a`). |
-| `EVOLUTION_APIKEY` | WhatsApp | API key de Evolution API. |
+| `ENTORNO` | sí (`produccion` en Docker) | `produccion` exige `JWT_SECRET` propio, `MFA_ENCRYPTION_KEY`, PostgreSQL y desactiva `/docs`. |
+| `DB_PASSWORD` | sí (`--profile db-local`) | Contraseña de PostgreSQL local de prueba (no se usa con Supabase). |
+| `DATABASE_URL` | sí en producción / Supabase | Ej. `postgresql+psycopg://usuario:clave@host:5432/edificios` (puerto `5432`, nunca `6543`). Por defecto SQLite (sólo desarrollo). |
+| `JWT_SECRET` | sí | Al menos 32 caracteres aleatorios. Generar con `python scripts/configurar_entorno.py`. |
+| `MFA_ENCRYPTION_KEY` | sí en producción | Clave Fernet de 44 caracteres para cifrar TOTP de `admin`/`superadmin`. |
+| `DOMINIO` | sí en Docker | Dominio público sin `https://` (ej. `panel.ejemplo.cl`) para Caddy y el panel. |
+| `WHATSAPP_WEBHOOK_TOKEN` | sí si usas Evolution | Secreto compartido con Evolution API (cabecera `X-Webhook-Token`). Sin él, el webhook rechaza todo. |
+| `EVOLUTION_URL` | WhatsApp (Evolution) | URL base de Evolution API, sin barra final. |
+| `EVOLUTION_INSTANCE` | WhatsApp (Evolution) | Nombre de la instancia (ej. `edificio-a`). |
+| `EVOLUTION_APIKEY` | WhatsApp (Evolution) | API key de Evolution API. |
+| `WHATSAPP_CLOUD_*` | WhatsApp (Meta oficial) | Alternativa oficial a Evolution: `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`. |
+| `PAYMENT_GATEWAY_DEFAULT` | sí en producción | Pasarela predeterminada (`transbank`, `mercadopago` o `khipu`; `sandbox` sólo se permite en desarrollo). |
 | `ANTHROPIC_API_KEY` | no | Clasificación de mensajes con LLM. Sin ella se usan palabras clave. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | correo | Servidor de envío (ver sección 6). |
-| `REDIS_URL` | Celery | Broker de tareas. |
+| `REDIS_URL` | Celery | Broker de tareas (`redis://redis:6379/0` en Docker Compose). |
 | `CELERY_EAGER` | no | `false` en producción (tareas en el worker). `true` ejecuta en la misma petición: sólo desarrollo. |
 | `CORS_ORIGINS` | sí | Dominio del panel, ej. `https://panel.ejemplo.cl`. |
-| `LPR_*` | lector de patentes | Ver `backend/integraciones/lpr/README.md`. |
+| `LPR_*` | lector de patentes | Ver `backend/integraciones/lpr/README.md` (perfil `--profile lpr`). |
 
-Revisa el diagnóstico (`GET /edificios/{id}/diagnostico`, sólo admin; todavía no tiene pantalla): indica
-qué canales están configurados y advierte si queda algún valor de ejemplo. No muestra secretos.
+Revisa el diagnóstico en el panel (**Administración → Sistema**) o vía `GET /edificios/{id}/diagnostico` (sólo admin): indica qué canales están configurados y advierte si queda algún valor de ejemplo. No muestra secretos.
 
 ## 5. WhatsApp con Evolution API
 
@@ -175,15 +179,16 @@ El proyecto trae un proxy **Caddy** que obtiene y renueva solo el certificado de
 1. Compre o use un dominio (p. ej. `administracion.miempresa.cl`) y haga que apunte a la IP pública del servidor.
 2. Abra los puertos **80 y 443** en el servidor. No abra el 8000 ni el 3000: la API y el panel quedan sólo detrás del proxy.
 3. Escriba el dominio en `.env` (`DOMINIO=administracion.miempresa.cl`, sin `https://`) y en `CORS_ORIGINS`.
-4. `docker compose up -d --build`. El panel y la API comparten dominio: el panel en `/` y la API en `/auth`, `/edificios`, `/api`, `/webhooks`.
+4. Valide antes de levantar: `python scripts/pre_deploy_check.py --prod`.
+5. `docker compose up -d --build`. El panel y la API comparten dominio: el panel en `/` y la API en `/auth`, `/edificios`, `/saas`, `/api`, `/webhooks`, `/ws`, `/ready` y `/health` (y `/lpr/evento` si usa `--profile lpr`).
 
-Qué hace el `Caddyfile`: redirige HTTP a HTTPS, comprime, limita los cuerpos a 6 MB, agrega HSTS y reenvía la IP real del cliente
+Qué hace el `Caddyfile`: redirige HTTP a HTTPS, comprime, limita cargas/webhooks a 22 MB (y el resto a 2 MB), agrega HSTS y reenvía la IP real del cliente
 (la API la usa para el bloqueo de intentos de login). Los certificados se guardan en el volumen `caddy_datos`: no lo borre.
 
-Los lectores (ESP32) deben apuntar a `https://TU-DOMINIO` en producción. Hoy el firmware se probó sólo con HTTP en la red local.
+Los lectores (ESP32) deben apuntar a `https://TU-DOMINIO` en producción (el firmware sincroniza la hora por NTP al iniciar para validar TLS).
 
-> Estado: la configuración de Compose valida y el panel se verificó como imagen standalone, pero **no se ha levantado
-> el conjunto con Docker ni se ha emitido un certificado real**; haga esa prueba con su dominio antes de instalar el portón.
+> Estado: el conjunto de Docker Compose se verificó en local (sin dominio público); **no se ha ejecutado
+> aún en el VPS definitivo ni se ha emitido un certificado real de Let's Encrypt**. Haga esa prueba con su dominio antes de instalar el portón.
 
 ## 8. Docker Compose
 

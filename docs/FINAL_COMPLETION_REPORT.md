@@ -101,3 +101,20 @@ Partiendo de la rama `completion-buildings-v2` (commit base `93382d0`), se compl
 - **LLM externo opcional**: `ANTHROPIC_API_KEY` para enriquecimiento de respuestas y clasificación (sin clave opera en modo determinista y por palabras clave).
 - **Hardware físico IoT**: controladores ESP32, antenas UHF/RFID, cámaras LPR Hikvision/Dahua y relés de portón permanecen en protocolo de laboratorio/simulador (`firmware/tools/simular_controlador.py`) sin aperturas físicas reales.
 - **Despliegue productivo y revisión legal**: requiere VPS, dominio TLS, secrets en `.env` y revisión jurídica profesional de Ley 21.442 / Ley 21.719 (`docs/PRIVACIDAD.md`).
+
+---
+
+## 5. Actualizaciones posteriores al corte (2026-11-20 a 2026-12-02)
+
+Tras el corte del 16 de noviembre de 2026 se incorporaron y verificaron en el repositorio los siguientes módulos, endurecimientos y contratos:
+
+1. **Motor Q&A y memoria persistente (`0016_motor_qa_memoria`)**:
+   - Modelos en `backend/app/memory_models.py`, pipeline en `backend/app/services/qa_engine/` (`chunking.py`, `query_expansion.py`, `hybrid_retriever.py`, `memory_bank.py`, `guardrails.py`, `orchestrator.py`), router `backend/app/routers/memoria_qa.py` (`/ia/indexar`, `/ia/preguntar`, `/ia/memoria`, `/ia/auditoria`) e integración en `Operaciones.js` (`docs/QA_MEMORY_ENGINE.md`).
+2. **Endurecimiento operativo, seguridad y despliegue MVP**:
+   - Autenticación unificada HTTP/WebSocket (`autenticar_token` en `security.py` y `/ws/edificios/{edificio_id}`), protección de `/metrics` en producción para `superadmin`, rotación/reseteo MFA (`POST /residentes/{id}/mfa/reset`), `MFA_ENCRYPTION_KEY` obligatoria en producción, rate limiting en recuperación de contraseña, cierre de IDOR en `/adjuntos` y `/notificaciones/enviar-externo`, validación de magic bytes en descargas/subidas y enrutamiento de `/saas/*`, `/ws/*` y `/health` en `Caddyfile`.
+   - Flujos MVP completos en frontend: recuperación de contraseña en `page.js`, retorno de pasarela en `frontend/app/mi-depto/page.js` y `POST /webhooks/pagos/{proveedor}`, libro de portería, bloqueos de espacio, garantías y penalizaciones de reservas, encuestas, visitas recurrentes, perfil y seguridad, multas y fondo de reserva, diagnóstico `/diagnostico` y privacidad autoservicio.
+3. **Alineación de contratos API y cobertura E2E (`2026-12-02`)**:
+   - `docs/API_ENDPOINTS.md` actualizado desde `backend/app/main.py` con las **238** rutas canónicas (HTTP + WebSocket) y sus alias `/api/v1/*`.
+   - Auditoría de llamadas estáticas en `frontend/lib/api.js` y `frontend/app/` contra el esquema OpenAPI de FastAPI (sin desalineaciones de ruta/método; hallazgo menor documentado en `MiDepto.js` cuando un administrador usa `PortalPropietario` embebido para iniciar pago en pasarela sin enviar `unidad_id`).
+   - Ampliación de pruebas E2E en `frontend/e2e/` (`accesibilidad.spec.js` cubriendo Conserjería y Mi Depto con axe-core WCAG 2.1 AA; `admin.spec.js` cubriendo edición de residente, tag EPC-96 y filtro de cobranza) y `frontend/e2e-real/` (`comercial.spec.js` cubriendo organizaciones, onboarding y cobros SaaS; nuevo `portal-finanzas.spec.js` cubriendo encomiendas/comunicados/QR/reservas en Mi Depto, aprobación de aviso de pago, descarga PDF real, pasarela sandbox, búsqueda global, dispositivos IoT laboratorio y aislamiento multi-tenant).
+   - Nota de verificación: la ejecución unificada de `pytest`, `next build` y `scripts/e2e_local.py` se ejecuta en la compuerta de integración global del repositorio.

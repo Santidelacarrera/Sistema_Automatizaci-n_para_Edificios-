@@ -45,8 +45,8 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
   const tagDeVehiculo = (patente) => (stickers || []).find((t) => t.patente === patente);
 
   return (
-    <aside className="drawer" aria-label={`Departamento ${u.numero}`}>
-      <button className="cerrar" onClick={onClose} aria-label="Cerrar ficha del departamento">×</button>
+    <aside className="drawer" aria-label={`Departamento ${u.numero}`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <button type="button" className="cerrar" onClick={onClose} aria-label="Cerrar ficha del departamento">×</button>
       <h2 className="drawer-num">{u.numero}</h2>
       {u.codigo_cobro && <p className="drawer-sub">Código de pago <code>{u.codigo_cobro}</code></p>}
       {onVerPortal && <button type="button" className="btn-portal-depto" onClick={() => onVerPortal(u.id)}>🏢 Ver Portal como este Propietario</button>}
@@ -59,7 +59,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
             <p className="monto mal">{clp(u.deuda)}</p>
             <p className="nota">{u.vencida > 0 ? `${clp(u.vencida)} vencido.` : "Aún no vence."}</p>
             {esAdmin && (
-              <button disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), "Recordatorio enviado")}>
+              <button type="button" disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), "Recordatorio enviado")}>
                 Enviar recordatorio de pago
               </button>
             )}
@@ -93,12 +93,12 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
                 </span>
                 <div className="acciones-fila">
                   {esAdmin && tag && (
-                    <button className="mini" disabled={busy} onClick={() => run(() => api.desvincularTag(tag.id), "Sticker quitado del vehículo")}>
+                    <button type="button" className="mini" disabled={busy} onClick={() => run(() => api.desvincularTag(tag.id), "Sticker quitado del vehículo")}>
                       Quitar sticker
                     </button>
                   )}
                   {esAdmin && (
-                    <button className="mini" disabled={busy} onClick={() => run(() => api.delVehiculo(v.id), "Vehículo dado de baja")}>Dar de baja</button>
+                    <button type="button" className="mini" disabled={busy} onClick={() => run(() => api.delVehiculo(v.id), "Vehículo dado de baja")}>Dar de baja</button>
                   )}
                 </div>
                 {esAdmin && !tag && libres.length > 0 && (
@@ -171,9 +171,9 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
                 </div>
                 <span>{t.formato === "wiegand" ? "Wiegand" : "EPC"} · patente {t.patente || "sin asociar"} · última lectura {COMO_FECHA(t.ultima_lectura)}</span>
                 <div className="acciones-fila">
-                  {t.estado !== "activo" && <button className="mini" disabled={busy} aria-label={`Activar sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.activarTag(t.id), "Sticker activado")}>Activar</button>}
-                  {t.estado === "activo" && <button className="mini" disabled={busy} aria-label={`Marcar perdido el sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.perderTag(t.id, "reportado perdido desde el panel"), "Sticker marcado como perdido: ya no abre")}>Marcar perdido</button>}
-                  {t.estado !== "bloqueado" && <button className="mini" disabled={busy} aria-label={`Bloquear sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.bloquearTag(t.id, "bloqueado desde el panel"), "Sticker bloqueado")}>Bloquear</button>}
+                  {t.estado !== "activo" && <button type="button" className="mini" disabled={busy} aria-label={`Activar sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.activarTag(t.id), "Sticker activado")}>Activar</button>}
+                  {t.estado === "activo" && <button type="button" className="mini" disabled={busy} aria-label={`Marcar perdido el sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.perderTag(t.id, "reportado perdido desde el panel"), "Sticker marcado como perdido: ya no abre")}>Marcar perdido</button>}
+                  {t.estado !== "bloqueado" && <button type="button" className="mini" disabled={busy} aria-label={`Bloquear sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.bloquearTag(t.id, "bloqueado desde el panel"), "Sticker bloqueado")}>Bloquear</button>}
                 </div>
                 {unidades.length > 1 && (
                   <form className="form-fila" onSubmit={(e) => { e.preventDefault(); if (!destino[t.uid]) return; run(() => api.reasignarTag(t.id, { unidad_id: Number(destino[t.uid]) }), "Sticker reasignado: el vehículo anterior quedó sin sticker"); }}>

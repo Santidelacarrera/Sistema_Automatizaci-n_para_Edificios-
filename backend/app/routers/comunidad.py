@@ -23,7 +23,7 @@ from ..schemas import (AvisoPagoIn, ComunicadoIn, ComunicadoPatch, EncomiendaIn,
 from ..security import Principal, current_user, require_roles, tenant_of
 from ..services import finance
 from ..services.cache import cache_get, cache_invalidate, cache_set
-from ..services.reconciliation import _aplicar, pago_de_cartola_para
+from ..services.reconciliation import _aplicar, pago_de_cartola_para, pago_sin_match_para
 from ..services.transactions import bloquear_edificio
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["comunidad"])
@@ -243,6 +243,14 @@ def resolver_aviso(edificio_id: str, aviso_id: int, body: ResolverAvisoIn, user:
         ref = f"aviso:{a.id}"
         if pago_de_cartola_para(db, ed.id, a.unidad_id, a.nro_operacion, float(a.monto)):
             ya_conciliado = True  # la cartola ya abonó este pago: aprobar el aviso no vuelve a abonar
+        elif (p_pend := pago_sin_match_para(db, ed.id, a.nro_operacion, float(a.monto))) is not None:
+            p_pend.unidad_id = a.unidad_id
+            p_pend.conciliado = True
+            excedente = _aplicar(db, a.unidad_id, float(p_pend.monto), p_pend)
+            ya_conciliado = True
+            db.flush()
+            events.publish(db, ed.id, "pago.conciliado", {"unidad_id": a.unidad_id, "monto": float(p_pend.monto),
+                                                           "deuda": finance.deuda_unidad(db, a.unidad_id)})
         elif not db.scalar(select(Pago.id).where(Pago.edificio_id == ed.id, Pago.ref_banco == ref)):
             pago = Pago(edificio_id=ed.id, unidad_id=a.unidad_id, monto=a.monto, fecha=a.fecha_transferencia,
                         referencia=f"Transferencia {a.banco} op. {a.nro_operacion}"[:200], ref_banco=ref,
@@ -516,6 +524,7 @@ def comunicado_por_torre(edificio_id: str, body: dict, user: Admin, db: Session 
             edificio_id=ed.id, residente_id=res.id, clave=f"torre:{torre}:{com.id}",
             titulo=com.titulo, texto=cuerpo, canal="app", estado="disponible",
         ))
+    events.publish(db, ed.id, "comunicado.publicado", {"comunicado_id": com.id, "titulo": com.titulo, "torre": torre})
     db.commit()
     return {"id": com.id, "torre": torre, "unidades": len(uids), "notificados": len(residentes)}
 
@@ -529,7 +538,7 @@ def estadisticas_espacios(edificio_id: str, user: Admin, db: Session = Depends(g
     salida = []
     for esp in espacios:
         rel = [r for r in reservas if r.espacio_id == esp.id]
-        confirmadas = [r for r in rel if r.estado == "confirmada"]
+        confirmadas = [r for r in rel if r.estado in ("confirmada", "aprobada")]
         canceladas = [r for r in rel if r.estado == "cancelada"]
         penalizaciones = sum(float(r.penalizacion or 0) for r in rel)
         recaudado = len(confirmadas) * float(esp.tarifa or 0) + penalizaciones

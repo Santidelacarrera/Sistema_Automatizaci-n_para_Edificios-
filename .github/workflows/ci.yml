@@ -106,7 +106,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Imagen de la API
-        run: docker build -t edificios-api ./backend
+        run: |
+          docker build -t edificios-api ./backend
+          docker run --rm edificios-api python -c "import app.main, integraciones.lpr.servidor; print('imagen api+lpr ok')"
       - name: Imagen del panel
         run: docker build --build-arg NEXT_PUBLIC_API_URL=https://panel.ejemplo.cl -t edificios-panel ./frontend
       - name: Compose válido
@@ -114,6 +116,7 @@ jobs:
           printf 'DOMINIO=panel.ejemplo.cl\nJWT_SECRET=valor-de-prueba-solo-validacion-12345678901234567890\n' > .env
           docker compose config -q
           docker compose --profile lpr config -q
+          docker compose --profile db-local config -q
       - name: Caddyfile válido
         run: docker run --rm -e DOMINIO=panel.ejemplo.cl -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile
 

@@ -8,6 +8,11 @@
 	handle @api {
 		reverse_proxy api:8000
 	}
+	# Traductor LPR opcional (perfil Compose "lpr"): sólo expone la ruta de eventos de cámara sobre HTTPS.
+	@lpr path /lpr/evento
+	handle @lpr {
+		reverse_proxy lpr:8090
+	}
 	handle {
 		reverse_proxy panel:3000
 	}

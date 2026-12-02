@@ -91,8 +91,8 @@ async def cabeceras_de_seguridad(request, call_next):
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     resp.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
-    if request.url.path.startswith(("/auth", "/edificios", "/api", "/saas", "/webhooks")):
-        resp.headers.setdefault("Cache-Control", "no-store")  # respuestas con datos personales: no cachear
+    if request.url.path.startswith(("/auth", "/edificios", "/api", "/saas", "/webhooks", "/metrics")):
+        resp.headers.setdefault("Cache-Control", "no-store")  # respuestas con datos personales o métricas: no cachear
     if settings.entorno == "produccion":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp

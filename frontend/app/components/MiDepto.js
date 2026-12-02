@@ -2,8 +2,8 @@
 import Operaciones from "./Operaciones";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clp } from "../../lib/api";
-import { mensajeError } from "../../lib/validar";
-import { Confirmar, Estado, fh, hoyISO } from "./ui";
+import { emailValido, mensajeError, telefonoValido } from "../../lib/validar";
+import { Cargando, Confirmar, Estado, fh, hoyISO } from "./ui";
 import Icono from "./Icono";
 
 const safeUrl = (u) => {
@@ -22,6 +22,7 @@ function Visitas({ api, d, recargar, unidadId }) {
   const [cupos, setCupos] = useState(null);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [qrBusy, setQrBusy] = useState(null);
   const [qr, setQr] = useState({}); // id -> object URL
   const [wa, setWa] = useState(null); // visita cuyo pase se está enviando
   const [tel, setTel] = useState("");
@@ -46,13 +47,16 @@ function Visitas({ api, d, recargar, unidadId }) {
     finally { setBusy(false); }
   };
   const verQr = async (id) => {
+    if (qrBusy === id) return;
     if (qr[id] !== undefined) {
       if (qr[id]) { URL.revokeObjectURL(qr[id]); urls.current = urls.current.filter((x) => x !== qr[id]); }
       setQr((q) => { const n = { ...q }; delete n[id]; return n; });
       return;
     }
+    setQrBusy(id);
     try { const u = await api.qrVisita(id); if (u) urls.current.push(u); setQr((q) => ({ ...q, [id]: u })); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
+    finally { setQrBusy(null); }
   };
   const enviar = async () => {
     if (busy) return;
@@ -84,8 +88,8 @@ function Visitas({ api, d, recargar, unidadId }) {
           <li key={v.id}>
             <div className="items-cab"><b>{v.nombre}</b><span>{v.patente && <code>{v.patente}</code>}</span><time>{fh(v.desde)} a {fh(v.hasta)}</time></div>
             <div className="acc">
-              <button className="mini con-icono" disabled={busy} onClick={() => { setWa(v); setTel(""); }}><Icono n="whatsapp" />Enviar por WhatsApp</button>
-              <button className="mini" onClick={() => verQr(v.id)}>{qr[v.id] !== undefined ? "Ocultar código QR" : "Ver código QR"}</button>
+              <button type="button" className="mini con-icono" disabled={busy} onClick={() => { setWa(v); setTel(""); }}><Icono n="whatsapp" />Enviar por WhatsApp</button>
+              <button type="button" className="mini" disabled={qrBusy === v.id} aria-expanded={qr[v.id] !== undefined} onClick={() => verQr(v.id)}>{qr[v.id] !== undefined ? "Ocultar código QR" : "Ver código QR"}</button>
             </div>
             {qr[v.id] ? <img className="qr" src={qr[v.id]} alt={`Código QR del pase de ${v.nombre}`} width="160" height="160" /> : qr[v.id] === null ? <p className="nota">El código QR se muestra al conectar con el servidor.</p> : null}
           </li>))}</ul>)}
@@ -239,16 +243,20 @@ function MiPerfil({ api, onSalir }) {
   const [pw, setPw] = useState({ password_actual: "", password: "" });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const salirTimer = useRef(null);
 
   useEffect(() => {
     api.operar("GET", "/mi-perfil").then(setP).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
+    return () => { if (salirTimer.current) clearTimeout(salirTimer.current); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const guardarDatos = async (e) => {
     e.preventDefault(); if (busy || !p) return;
+    if (!emailValido(p.email)) { setMsg({ ok: false, t: "El correo no tiene un formato válido." }); return; }
+    if (!telefonoValido(p.telefono)) { setMsg({ ok: false, t: "Teléfono: entre 8 y 15 dígitos (con +56 si es de Chile)." }); return; }
     setBusy(true); setMsg(null);
     try {
-      const r = await api.operar("PATCH", "/mi-perfil", { nombre: p.nombre, email: p.email, telefono: p.telefono });
+      const r = await api.operar("PATCH", "/mi-perfil", { nombre: p.nombre.trim(), email: p.email?.trim() || "", telefono: p.telefono?.trim() || "" });
       setP(r); setMsg({ ok: true, t: "Datos de contacto actualizados." });
     } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
@@ -261,12 +269,12 @@ function MiPerfil({ api, onSalir }) {
       await api.operar("PATCH", "/mi-perfil", pw);
       setPw({ password_actual: "", password: "" });
       setMsg({ ok: true, t: "Contraseña actualizada. Por seguridad inicie sesión nuevamente." });
-      setTimeout(() => onSalir(), 900);
+      salirTimer.current = setTimeout(() => onSalir(), 900);
     } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
 
-  if (!p) return msg ? <Estado msg={msg} /> : null;
+  if (!p) return msg ? <Estado msg={msg} /> : <section aria-labelledby="h-perf"><h3 id="h-perf">Mi perfil y seguridad</h3><Cargando filas={2} /></section>;
   return (
     <section aria-labelledby="h-perf">
       <h3 id="h-perf">Mi perfil y seguridad</h3>
@@ -287,7 +295,7 @@ function MiPerfil({ api, onSalir }) {
 }
 
 // Portal del residente: todo viene de /mi-depto, limitado a su unidad.
-export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = false }) {
+export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = false, tema, alternarTema }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
   const [f, setF] = useState({ monto: "", banco: "", nro_operacion: "", fecha_transferencia: hoyISO() });
@@ -321,7 +329,20 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
     finally { setBusyAviso(false); }
   };
 
-  if (!d) return <main className="cargando">{err || "Abriendo su departamento…"}</main>;
+  if (!d) {
+    if (!err) return <main className="cargando" role="status">Abriendo su departamento…</main>;
+    return (
+      <main className="cargando">
+        <div className="cargando-err">
+          <p role="alert" className="aviso err">{err}</p>
+          <div className="acciones">
+            <button type="button" className="btn" onClick={cargar}>Reintentar</button>
+            {!embebido && <button type="button" className="btn sec" onClick={onSalir}>Salir</button>}
+          </div>
+        </div>
+      </main>
+    );
+  }
   const c = d.cuenta;
   const pasarela = d.pasarela;
   const provActual = provPago || pasarela?.proveedor || "";
@@ -353,7 +374,7 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
 
         <section aria-labelledby="h-cuenta">
           <h3 id="h-cuenta">Gastos comunes</h3>
-          {api.descargar && <button className="btn sec" disabled={descargando} onClick={async () => {
+          {api.descargar && <button type="button" className="btn sec" disabled={descargando} onClick={async () => {
             if (descargando) return;
             setDescargando(true);
             try { await api.descargar(`/unidades/${d.unidad.id}/estado-cuenta.pdf`, "estado-cuenta.pdf"); }
@@ -421,7 +442,14 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
     <div className="shell">
       <header className="cab">
         <div className="marca"><b>Depto {d.unidad.numero}</b><span>{nombre || "Residente"}</span></div>
-        <button className="salir" onClick={onSalir}>Salir</button>
+        <div className="cab-acciones">
+          {alternarTema && (
+            <button type="button" className="btn-tema" title="Cambiar tema claro u oscuro" onClick={alternarTema}>
+              {tema === "oscuro" ? "Modo claro" : "Modo oscuro"}
+            </button>
+          )}
+          <button type="button" className="salir" onClick={onSalir}>Salir</button>
+        </div>
       </header>
       <main className="vista seccion-vista mi-depto">{contenido}{api.operar && <Operaciones api={api} esAdmin={false} />}</main>
     </div>

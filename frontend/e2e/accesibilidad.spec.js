@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 test("inicio de sesión", async ({ page }) => { await auditar(page, "login"); });
 
 for (const [nombre, boton] of [["fachada", null], ["portón", "Portón"], ["visitas", "Visitas"], ["reservas", "Reservas"], ["cobranza", "Cobranza"],
-  ["finanzas", "Finanzas"], ["administración", "Administración"]]) {
+  ["conserjería", "Conserjería"], ["mi depto", "Mi Depto"], ["finanzas", "Finanzas"], ["administración", "Administración"]]) {
   test(`pantalla ${nombre}`, async ({ page }) => {
     await page.getByRole("button", { name: "Ver con datos de ejemplo" }).click();
     await page.getByRole("button", { name: "Reservas" }).waitFor();

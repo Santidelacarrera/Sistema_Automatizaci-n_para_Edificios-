@@ -1,6 +1,7 @@
 """WhatsApp vía Evolution API: envío, parseo de webhook y clasificación de intención."""
 import json
 import re
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy import select
@@ -83,7 +84,7 @@ def clasificar(texto: str) -> str:
     if settings.anthropic_api_key:
         try:
             r = httpx.post(
-                "https://api.anthropic.com/v1/messages", timeout=10,
+                "https://api.anthropic.com/v1/messages", timeout=10, follow_redirects=False,
                 headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
                 json={"model": settings.llm_model, "max_tokens": 20,
                       "system": f"Clasifica el mensaje de un residente en UNA de: {', '.join(INTENCIONES)}. "
@@ -100,7 +101,8 @@ def clasificar(texto: str) -> str:
 
 def identificar_residente(db: Session, telefono: str) -> Residente | None:
     """Match por teléfono; tolera con/sin código de país comparando los últimos 9 dígitos."""
-    cola = telefono[-9:]
+    digitos = normalizar_telefono(telefono or "")
+    cola = digitos[-9:]
     if len(cola) != 9 or not cola.isdigit():
         return None
     candidatos = db.scalars(
@@ -158,13 +160,19 @@ def verificar_firma_meta(cuerpo: bytes, header_sig: str | None) -> bool:
 
 
 def enviar(telefono: str, texto: str) -> ResultadoEnvio:
-    if telefono and settings.whatsapp_cloud_token and settings.whatsapp_phone_number_id:
+    """Envía un mensaje y devuelve el resultado explícito. No lanza excepciones por fallos de red."""
+    if not telefono:
+        return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono registrado")
+    tel_norm = normalizar_telefono(telefono)
+    if settings.whatsapp_cloud_token and settings.whatsapp_phone_number_id:
+        if not tel_norm:
+            return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono válido")
         try:
             r = httpx.post(
-                f"https://graph.facebook.com/v20.0/{settings.whatsapp_phone_number_id}/messages",
+                f"https://graph.facebook.com/v20.0/{quote(settings.whatsapp_phone_number_id, safe='')}/messages",
                 headers={"Authorization": f"Bearer {settings.whatsapp_cloud_token}"},
-                timeout=10,
-                json={"messaging_product": "whatsapp", "to": normalizar_telefono(telefono),
+                timeout=10, follow_redirects=False,
+                json={"messaging_product": "whatsapp", "to": tel_norm,
                       "type": "text", "text": {"body": texto}},
             )
         except httpx.TimeoutException:
@@ -176,14 +184,11 @@ def enviar(telefono: str, texto: str) -> ResultadoEnvio:
             return ResultadoEnvio(CANAL, ENVIADO)
         return ResultadoEnvio(CANAL, ERROR, f"WhatsApp Cloud API respondió HTTP {r.status_code}",
                               transitorio=r.status_code >= 500)
-    """Envía un mensaje y devuelve el resultado explícito. No lanza excepciones por fallos de red."""
-    if not telefono:
-        return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono registrado")
     if not configurado():
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, motivo_no_configurado())
     try:
-        r = httpx.post(f"{settings.evolution_url}/message/sendText/{settings.evolution_instance}",
-                       headers={"apikey": settings.evolution_apikey}, timeout=10,
+        r = httpx.post(f"{settings.evolution_url}/message/sendText/{quote(settings.evolution_instance, safe='')}",
+                       headers={"apikey": settings.evolution_apikey}, timeout=10, follow_redirects=False,
                        json={"number": telefono, "text": texto})
     except httpx.TimeoutException:
         return ResultadoEnvio(CANAL, ERROR, "Evolution API no respondió a tiempo", transitorio=True)
@@ -200,12 +205,15 @@ def enviar_imagen(telefono: str, png: bytes, leyenda: str = "") -> ResultadoEnvi
     import base64
     if not telefono:
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono registrado")
+    tel_norm = normalizar_telefono(telefono)
     if settings.whatsapp_cloud_token and settings.whatsapp_phone_number_id:
+        if not tel_norm:
+            return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono válido")
         hdr = {"Authorization": f"Bearer {settings.whatsapp_cloud_token}"}
         try:
             up = httpx.post(
-                f"https://graph.facebook.com/v20.0/{settings.whatsapp_phone_number_id}/media",
-                headers=hdr, timeout=20,
+                f"https://graph.facebook.com/v20.0/{quote(settings.whatsapp_phone_number_id, safe='')}/media",
+                headers=hdr, timeout=20, follow_redirects=False,
                 data={"messaging_product": "whatsapp"},
                 files={"file": ("qr-visita.png", png, "image/png")},
             )
@@ -216,9 +224,9 @@ def enviar_imagen(telefono: str, png: bytes, leyenda: str = "") -> ResultadoEnvi
             if not media_id:
                 return ResultadoEnvio(CANAL, ERROR, "WhatsApp Cloud API no devolvió media_id")
             msg = httpx.post(
-                f"https://graph.facebook.com/v20.0/{settings.whatsapp_phone_number_id}/messages",
-                headers=hdr, timeout=15,
-                json={"messaging_product": "whatsapp", "to": normalizar_telefono(telefono),
+                f"https://graph.facebook.com/v20.0/{quote(settings.whatsapp_phone_number_id, safe='')}/messages",
+                headers=hdr, timeout=15, follow_redirects=False,
+                json={"messaging_product": "whatsapp", "to": tel_norm,
                       "type": "image", "image": {"id": media_id, "caption": leyenda}},
             )
             if msg.is_success:
@@ -233,8 +241,8 @@ def enviar_imagen(telefono: str, png: bytes, leyenda: str = "") -> ResultadoEnvi
     if not configurado():
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, motivo_no_configurado())
     try:
-        r = httpx.post(f"{settings.evolution_url}/message/sendMedia/{settings.evolution_instance}",
-                       headers={"apikey": settings.evolution_apikey}, timeout=20,
+        r = httpx.post(f"{settings.evolution_url}/message/sendMedia/{quote(settings.evolution_instance, safe='')}",
+                       headers={"apikey": settings.evolution_apikey}, timeout=20, follow_redirects=False,
                        json={"number": telefono, "mediatype": "image", "mimetype": "image/png",
                              "media": base64.b64encode(png).decode(), "fileName": "qr-visita.png",
                              "caption": leyenda})

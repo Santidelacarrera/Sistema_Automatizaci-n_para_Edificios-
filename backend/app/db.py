@@ -3,9 +3,16 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
 
-_db_url = settings.database_url
-if _db_url.startswith("postgres://"):
-    _db_url = "postgresql://" + _db_url[len("postgres://"):]
+def normalizar_database_url(url: str) -> str:
+    """Usa el driver psycopg3 instalado cuando llega una URL genérica postgres:// o postgresql://."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+_db_url = normalizar_database_url(settings.database_url)
 _sqlite = _db_url.startswith("sqlite")
 # Base remota (p. ej. Supabase): pool_pre_ping descarta conexiones caídas y timeouts evitan colgar la API.
 _args = {"check_same_thread": False} if _sqlite else {"connect_timeout": 10, "options": "-c statement_timeout=15000 -c lock_timeout=5000"}

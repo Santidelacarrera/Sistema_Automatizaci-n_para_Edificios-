@@ -83,4 +83,4 @@ cd backend && pytest tests/test_lpr.py
 ## Pendiente antes de producción
 
 - Probar con la cámara real y ajustar `LPR_CONFIANZA_MINIMA` con lecturas reales.
-- HTTPS entre cámara, traductor y backend (hoy HTTP en la red local).
+- HTTPS entre cámara y traductor: en Docker Compose (`--profile lpr`), Caddy expone `https://TU-DOMINIO/lpr/evento` con TLS hacia `lpr:8090` (y `/ready` verifica configuración, backend y Redis). Si la cámara vive en la LAN sin salir a internet, usar un puente local o túnel seguro.

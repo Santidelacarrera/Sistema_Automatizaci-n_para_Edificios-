@@ -57,3 +57,34 @@ test("la demo de cobranza dice que no envía mensajes", async ({ page }) => {
   await page.getByRole("button", { name: /Enviar a los/ }).click();
   await expect(page.getByRole("status")).toContainText("no envía");
 });
+
+test("edita un residente existente en demo y persiste en la sesión", async ({ page }) => {
+  await entrarDemo(page);
+  await page.getByRole("button", { name: "Editar a Beto Soto" }).click();
+  await page.getByLabel("Teléfono WhatsApp").fill("56955554444");
+  await page.getByRole("button", { name: "Guardar cambios" }).click();
+  await expect(page.getByRole("status")).toHaveText(/Residente actualizado/);
+  await page.getByRole("button", { name: "Editar a Beto Soto" }).click();
+  await expect(page.getByLabel("Teléfono WhatsApp")).toHaveValue("56955554444");
+});
+
+test("permite registrar tag vehicular EPC-96 de 24 hexadecimales en demo", async ({ page }) => {
+  await entrarDemo(page);
+  await page.getByRole("button", { name: "Tags RFID" }).click();
+  await page.getByLabel("Departamento").selectOption({ index: 1 });
+  await page.getByLabel("UID del tag").fill("E2801170000000000000D001");
+  await page.getByRole("button", { name: "Registrar tag" }).click();
+  await expect(page.getByRole("status")).toContainText("Tag registrado.");
+  await expect(page.getByText("E2801170000000000000D001")).toBeVisible();
+});
+
+test("cobranza: el filtro de tabla acota los departamentos visibles", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ver con datos de ejemplo" }).click();
+  await page.getByRole("button", { name: "Cobranza" }).click();
+  const filasAntes = await page.locator("tbody tr").count();
+  expect(filasAntes).toBeGreaterThan(1);
+  const primero = (await page.locator("tbody tr td.n").first().textContent()).trim();
+  await page.getByLabel("Filtrar tabla").fill(primero);
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+});

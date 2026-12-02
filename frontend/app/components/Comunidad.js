@@ -65,7 +65,7 @@ export function Encomiendas({ api, data, onChange }) {
               <td><span className="con-icono"><Icono n="paquete" />{e.transportista || "Sin transportista"}</span>{e.descripcion ? <small>{e.descripcion}</small> : null}</td>
               <td>{fh(e.recibida_at)}</td>
               <td>{e.estado === "entregada" ? <>Retiró {e.retirada_por}<small>{fh(e.entregada_at)}</small></> : "Por retirar"}</td>
-              <td className="acc">{e.estado === "pendiente" && entregando !== e.id && <button className="mini" disabled={busy} onClick={() => { setEntregando(e.id); setQuien(""); setMsg(null); }}>Entregar</button>}</td>
+              <td className="acc">{e.estado === "pendiente" && entregando !== e.id && <button type="button" className="mini" disabled={busy} onClick={() => { setEntregando(e.id); setQuien(""); setMsg(null); }}>Entregar</button>}</td>
             </tr>))}</tbody>
         </table>)}
       {entregando && (
@@ -132,8 +132,8 @@ export function Comunicados({ api }) {
             </div>
             <p>{c.cuerpo}</p>
             <div className="acc">
-              <button className="mini" disabled={busy} onClick={() => fijar(c)}>{c.fijado ? "Quitar de arriba" : "Mantener arriba"}</button>
-              <button className="mini" disabled={busy} onClick={() => setRetirando(c)}>Retirar</button>
+              <button type="button" className="mini" disabled={busy} onClick={() => fijar(c)}>{c.fijado ? "Quitar de arriba" : "Mantener arriba"}</button>
+              <button type="button" className="mini" disabled={busy} onClick={() => setRetirando(c)}>Retirar</button>
             </div>
           </li>))}</ul>)}
       {retirando && <Confirmar pregunta={`¿Retirar «${retirando.titulo}» del muro?`} etiqueta="Retirar comunicado" peligro deshabilitado={busy} onConfirmar={retirar} onCancelar={() => setRetirando(null)} />}
@@ -174,8 +174,8 @@ export function AvisosPago({ api, onChange }) {
               <td>{a.banco}<small>Operación {a.nro_operacion}</small></td>
               <td>{{ pendiente: "Por revisar", aprobado: "Aprobado", rechazado: "Rechazado" }[a.estado]}{a.motivo ? <small>{a.motivo}</small> : null}</td>
               <td className="acc">{a.estado === "pendiente" && (<>
-                <button className="mini" disabled={busy} onClick={() => resolver(a, true)}>Aprobar y abonar</button>
-                <button className="mini" disabled={busy} onClick={() => { setRechazando(a); setMotivo(""); }}>Rechazar</button></>)}</td>
+                <button type="button" className="mini" disabled={busy} onClick={() => resolver(a, true)}>Aprobar y abonar</button>
+                <button type="button" className="mini" disabled={busy} onClick={() => { setRechazando(a); setMotivo(""); }}>Rechazar</button></>)}</td>
             </tr>))}</tbody>
         </table>)}
       {rechazando && (
@@ -245,7 +245,7 @@ export function Espacios({ api }) {
             <tr key={e.id}><td>{e.nombre}</td><td className="der">{e.tarifa ? clp(e.tarifa) : "Sin costo"}</td>
               <td className="der">{e.garantia ? clp(e.garantia) : "Sin garantía"}</td>
               <td className="der">{e.aforo ? `${e.aforo} personas` : "Sin límite"}</td>
-              <td className="acc"><button className="mini" disabled={busy} onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
+              <td className="acc"><button type="button" className="mini" disabled={busy} onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
                 {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => abrirBloqueos(e)}>Bloqueos</button>}</td></tr>))}</tbody>
         </table>)}
       {edit && (
@@ -347,7 +347,7 @@ export function LibroPorteria({ api, data }) {
       </div>
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando /> : visibles.length === 0 ? (
-        <p className="vacio">No hay ingresos de portería registrados todavía.</p>
+        <p className="vacio">{lista.length > 0 ? "No hay ingresos de ese tipo." : "No hay ingresos de portería registrados todavía."}</p>
       ) : (
         <table className="tabla">
           <thead><tr><th>Tipo</th><th>Persona / Empresa</th><th>Destino</th><th>Entrada</th><th>Salida</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
@@ -358,7 +358,7 @@ export function LibroPorteria({ api, data }) {
               <td className="num">{r.unidad_id ? numDepto(r.unidad_id) : "Común"}</td>
               <td>{fh(r.entrada)}</td>
               <td>{r.salida ? fh(r.salida) : "En edificio"}</td>
-              <td className="acc">{!r.salida && <button className="mini" disabled={busy} onClick={() => marcarSalida(r.id)}>Marcar salida</button>}</td>
+              <td className="acc">{!r.salida && <button type="button" className="mini" disabled={busy} onClick={() => marcarSalida(r.id)}>Marcar salida</button>}</td>
             </tr>))}</tbody>
         </table>
       )}

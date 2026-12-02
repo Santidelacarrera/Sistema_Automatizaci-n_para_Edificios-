@@ -11,6 +11,8 @@ for a in "$@"; do [ "$a" = "--sobrescribir" ] && SOBRE=1 || ARGS+=("$a"); done
 ARCHIVO="${ARGS[0]}"
 DEST="${ARGS[1]/postgresql+psycopg:/postgresql:}"; DEST="${DEST/#postgres:/postgresql:}"
 [ -f "$ARCHIVO" ] || { echo "No existe $ARCHIVO"; exit 1; }
+command -v pg_restore >/dev/null || { echo "Falta pg_restore (instale postgresql-client)."; exit 1; }
+command -v psql >/dev/null || { echo "Falta psql (instale postgresql-client)."; exit 1; }
 if [ -z "${DATABASE_URL:-}" ] && [ -f .env ]; then
   DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env | tr -d '\r' | sed -E "s/^DATABASE_URL=//; s/^[\"']//; s/[\"']$//")"
 fi
@@ -30,7 +32,8 @@ else:
     host = u.hostname or "localhost"; port = u.port or 5432; db = (u.path or "/").lstrip("/") or "*"
     user = urllib.parse.unquote(u.username or ""); pw = urllib.parse.unquote(u.password)
     esc = lambda s: s.replace("\\", "\\\\").replace(":", "\\:")
-    netloc = f"{urllib.parse.quote(user, safe='')}@{host}:{port}"
+    host_url = f"[{host}]" if ":" in host else host
+    netloc = f"{urllib.parse.quote(user, safe='')}@{host_url}:{port}"
     print(urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, "")))
     print(f"{esc(host)}:{port}:{esc(db)}:{esc(user)}:{esc(pw)}")
 PY
@@ -49,9 +52,9 @@ OPCIONES=()
 if [ "$SOBRE" -eq 1 ]; then
   OPCIONES+=(--clean --if-exists)
 else
-  TABLAS="$(psql "$DEST" -At -v ON_ERROR_STOP=1 -c "select count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema');")"
+  TABLAS="$(psql "$DEST" -At -v ON_ERROR_STOP=1 -c "select count(*) from information_schema.tables where table_schema = 'public';")"
   [ "$TABLAS" = "0" ] || { echo "El destino no está vacío. No se ha modificado."; exit 1; }
 fi
 pg_restore --no-owner --no-privileges --exit-on-error --single-transaction --dbname="$DEST" ${OPCIONES[@]+"${OPCIONES[@]}"} "$ARCHIVO"
 echo "Restauración terminada. Filas por tabla:"
-psql "$DEST" -At -c "select 'unidades', count(*) from unidades union all select 'residentes', count(*) from residentes union all select 'vehiculos', count(*) from vehiculos union all select 'tags', count(*) from tags union all select 'cargos', count(*) from cargos union all select 'pagos', count(*) from pagos;"
+psql "$DEST" -At -v ON_ERROR_STOP=1 -c "select 'unidades', count(*) from unidades union all select 'residentes', count(*) from residentes union all select 'vehiculos', count(*) from vehiculos union all select 'tags', count(*) from tags union all select 'cargos', count(*) from cargos union all select 'pagos', count(*) from pagos;"

@@ -39,9 +39,14 @@ def leer_cartola(contenido: bytes | str) -> list[dict]:
             raise ValueError(f"Cartola sin columna '{col}'")
     movs = []
     for i, r in df.iterrows():
-        raw_m = str(r["monto"]).strip()
+        raw_m = str(r["monto"]).strip().replace("$", "").replace(" ", "")
         try:
-            monto = float(raw_m.replace(".", "").replace(",", ".")) if "," in raw_m else float(raw_m)
+            if "," in raw_m:
+                monto = float(raw_m.replace(".", "").replace(",", "."))
+            elif re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", raw_m):
+                monto = float(raw_m.replace(".", ""))
+            else:
+                monto = float(raw_m)
         except ValueError as exc:
             raise ValueError(f"Monto inválido en fila {i + 2}") from exc
         if not math.isfinite(monto) or monto > 999999999999:
@@ -148,6 +153,16 @@ def pago_de_cartola_para(db: Session, edificio_id: str, unidad_id: int, nro_oper
     return None
 
 
+def pago_sin_match_para(db: Session, edificio_id: str, nro_operacion: str, monto: float) -> Pago | None:
+    """Movimiento de cartola aún sin unidad asignada que coincide en monto y n.º de operación con un aviso."""
+    for p in db.scalars(select(Pago).where(Pago.edificio_id == edificio_id, Pago.unidad_id.is_(None),
+                                           Pago.conciliado.is_(False), Pago.revertido.is_(False),
+                                           Pago.duplicado_de_id.is_(None)).with_for_update()):
+        if abs(float(p.monto) - monto) < 0.005 and op_en_texto(nro_operacion, p.referencia):
+            return p
+    return None
+
+
 def conciliar(db: Session, edificio_id: str, movimientos: list[dict]) -> dict:
     bloquear_edificio(db, edificio_id)
     res = {"conciliados": [], "sin_match": [], "duplicados": 0, "ya_abonados_por_aviso": 0}
@@ -161,12 +176,12 @@ def conciliar(db: Session, edificio_id: str, movimientos: list[dict]) -> dict:
                     fecha=m["fecha"] if isinstance(m["fecha"], date) else datetime.fromisoformat(str(m["fecha"])).date(),
                     referencia=m["descripcion"][:200], ref_banco=m["id"], conciliado=bool(u))
         db.add(pago)
-        if aviso:  # ya se abonó al aprobar el aviso: la cartola sólo deja constancia si no fue revertido
+        if aviso:  # ya se abonó al aprobar el aviso (o ya vino en cartola): no vuelve a abonar si no fue revertido
             original = db.scalar(select(Pago).where(
                 Pago.edificio_id == edificio_id,
                 Pago.ref_banco == f"aviso:{aviso.id}",
                 Pago.revertido.is_(False),
-            ))
+            )) or pago_de_cartola_para(db, edificio_id, aviso.unidad_id, aviso.nro_operacion, float(aviso.monto))
             if original:
                 pago.duplicado_de_id = original.id
                 db.flush()

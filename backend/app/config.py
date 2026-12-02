@@ -81,11 +81,20 @@ def validar_para_arranque(cfg: Settings = settings) -> None:
     import logging
     if cfg.entorno not in ("desarrollo", "produccion"):
         raise RuntimeError("ENTORNO debe ser 'desarrollo' o 'produccion'")
+    try:
+        ZoneInfo(cfg.zona_horaria)
+    except Exception:
+        raise RuntimeError(f"ZONA_HORARIA inválida: {cfg.zona_horaria}") from None
+    if cfg.jwt_expire_minutes <= 0:
+        raise RuntimeError("JWT_EXPIRE_MINUTES debe ser mayor que cero")
     if cfg.entorno == "produccion":
         if cfg.jwt_secret == JWT_POR_DEFECTO or len(cfg.jwt_secret) < 32:
             raise RuntimeError("En producción JWT_SECRET debe ser propio y tener al menos 32 caracteres")
         if cfg.database_url.startswith("sqlite"):
             raise RuntimeError("En producción no se usa SQLite: configure DATABASE_URL (PostgreSQL)")
+        origs = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
+        if "*" in origs:
+            raise RuntimeError("En producción CORS_ORIGINS no puede incluir '*'")
         if not cfg.mfa_encryption_key:
             raise RuntimeError("En producción MFA_ENCRYPTION_KEY es obligatorio (clave Fernet para MFA de admin/superadmin)")
         try:

@@ -15,6 +15,39 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
     codigo_mfa: str | None = Field(None, pattern=r"^\d{6}$")
 
+    @model_validator(mode="after")
+    def limpiar_campos(self):
+        self.edificio_id = self.edificio_id.strip()
+        self.email = self.email.strip()
+        if not self.edificio_id or len(self.email) < 3:
+            raise ValueError("Edificio y correo válidos son obligatorios")
+        return self
+
+
+class RecuperarSolicitarIn(BaseModel):
+    edificio_id: str = Field(min_length=1, max_length=40)
+    email: str = Field(min_length=3, max_length=160)
+
+    @model_validator(mode="after")
+    def limpiar(self):
+        self.edificio_id = self.edificio_id.strip()
+        self.email = self.email.strip().lower()
+        if not self.edificio_id or not self.email:
+            raise ValueError("Indique edificio y correo")
+        return self
+
+
+class RecuperarConfirmarIn(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    nueva_password: str = Field(min_length=8, max_length=1024)
+
+    @model_validator(mode="after")
+    def limpiar(self):
+        self.token = self.token.strip()
+        if not self.token:
+            raise ValueError("Token válido y contraseña entre 8 y 1024 caracteres son obligatorios")
+        return self
+
 
 class ValidarAccesoIn(BaseModel):
     edificio_id: str = Field(min_length=1, max_length=40)
@@ -30,6 +63,14 @@ class UnidadIn(BaseModel):
     coeficiente: float = Field(gt=0, le=1)
     codigo_cobro: str = Field(min_length=1, max_length=30)
     estacionamientos: int = Field(0, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def limpiar_unidad(self):
+        self.numero = self.numero.strip()
+        self.codigo_cobro = self.codigo_cobro.strip()
+        if not self.numero or not self.codigo_cobro:
+            raise ValueError("Número y código de cobro son obligatorios")
+        return self
 
 
 class ResidenteIn(BaseModel):
@@ -50,8 +91,8 @@ class TagIn(BaseModel):
 
 
 class ReglaIn(BaseModel):
-    accion: str
-    tipo: str
+    accion: str = Field(min_length=1, max_length=60)
+    tipo: str = Field(min_length=1, max_length=40)
     params: dict = {}
 
 
@@ -66,6 +107,10 @@ class VisitaIn(BaseModel):
 
     @model_validator(mode="after")
     def fechas_locales(self):
+        self.nombre_visita = self.nombre_visita.strip()
+        self.patente = self.patente.strip()
+        if not self.nombre_visita:
+            raise ValueError("Nombre de visita obligatorio")
         if self.desde.tzinfo or self.hasta.tzinfo:
             raise ValueError("Use hora local del edificio sin desplazamiento UTC")
         if self.hasta <= self.desde:
@@ -94,7 +139,7 @@ class GastoIn(BaseModel):
     monto: float = Field(gt=0, le=999999999999)
     tipo: Literal["ordinario", "extraordinario"] = "ordinario"
     base: Literal["coeficiente", "consumo"] = "coeficiente"
-    servicio: str = "agua"
+    servicio: str = Field("agua", min_length=1, max_length=20)
     categoria: Literal["cuota_base", "agua", "otros"] | None = None  # None: se deduce del tipo de base
 
 
@@ -184,6 +229,14 @@ class PagoIn(BaseModel):
     referencia: str = ""
     ref_externa: str = Field(min_length=1, max_length=80)
 
+    @model_validator(mode="after")
+    def limpiar_pago(self):
+        self.ref_externa = self.ref_externa.strip()
+        self.referencia = self.referencia.strip()
+        if not self.ref_externa:
+            raise ValueError("Referencia externa obligatoria")
+        return self
+
 
 class RecordatorioIn(BaseModel):
     unidad_ids: list[int] | None = Field(None, max_length=2000)  # None = todas las unidades con deuda
@@ -228,6 +281,13 @@ class EncomiendaIn(BaseModel):
 
 class EntregaIn(BaseModel):
     retirada_por: str = Field(min_length=2, max_length=120)  # quien firma el retiro
+
+    @model_validator(mode="after")
+    def limpiar_entrega(self):
+        self.retirada_por = self.retirada_por.strip()
+        if len(self.retirada_por) < 2:
+            raise ValueError("Indique quien retira la encomienda")
+        return self
 
 
 class AvisoPagoIn(BaseModel):

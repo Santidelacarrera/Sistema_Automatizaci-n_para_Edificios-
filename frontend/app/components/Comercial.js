@@ -35,9 +35,10 @@ export default function Comercial({ sess, edificios }) {
   return <section className="gestion-comunidad" aria-label="Administración SaaS">
     <header className="vista-cab"><h2>Administración SaaS</h2><p>Clientes, contratos y atención de las comunidades.</p></header>
     <nav className="gestion-tabs" aria-label="Gestión comercial">{[["contratos", "Clientes y planes"], ["suscripciones", "Suscripciones"], ["cobros", "Cobros SaaS"], ["onboarding", "Onboarding"], ["organizaciones", "Organizaciones"], ["errores", "Errores"], ["soporte", "Soporte"]].map(([id, n]) =>
-      <button key={id} className={`tab ${tab === id ? "on" : ""}`} onClick={() => { setTab(id); setMsg(null); }}>{n}</button>)}</nav>
+      <button key={id} type="button" className={`tab ${tab === id ? "on" : ""}`} aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); setMsg(null); }}>{n}</button>)}</nav>
     <Estado msg={msg} />
-    {!datos && <p role="status">Cargando gestión comercial…</p>}
+    {!datos && !msg && <p role="status">Cargando gestión comercial…</p>}
+    {!datos && msg && <p><button type="button" className="btn sec" disabled={busy} onClick={() => ver(cargar)}>Reintentar</button></p>}
     {datos && <>
       <p>{datos.metricas.clientes} clientes · {datos.metricas.edificios} edificios · Ingreso mensual contratado: {clp(datos.metricas.ingreso_mensual_contratado)} · {datos.metricas.tickets_abiertos} solicitudes abiertas.</p>
       {tab === "contratos" && <>
@@ -46,7 +47,7 @@ export default function Comercial({ sess, edificios }) {
           <label>RUT del cliente<input name="rut" maxLength={15} required /></label>
           <label>Correo de contacto<input name="contacto" type="email" maxLength={160} required /></label>
           <button className="btn" disabled={busy}>Registrar cliente</button></form>
-          <ul className="items">{datos.clientes.map((c) => <li key={c.id}>{c.nombre} · {c.rut} · {c.contacto}</li>)}</ul></section>
+          {datos.clientes.length === 0 ? <p className="vacio">No hay clientes registrados.</p> : <ul className="items">{datos.clientes.map((c) => <li key={c.id}>{c.nombre} · {c.rut} · {c.contacto}</li>)}</ul>}</section>
         <section className="gestion-card"><h3>Nuevo plan</h3><p>Para cambiar condiciones de un contrato, cree un plan y asígnelo a la suscripción.</p>
           <form className="gestion-form" onSubmit={form((d) => req("POST", "/saas/planes", { ...d, max_unidades: Number(d.max_unidades), max_residentes: Number(d.max_residentes), max_dispositivos: Number(d.max_dispositivos) }))}>
             <label>Nombre del plan<input name="nombre" minLength={3} maxLength={100} required /></label>
@@ -55,8 +56,8 @@ export default function Comercial({ sess, edificios }) {
             <label>Máximo de residentes<input name="max_residentes" type="number" min="1" max="1000000" required /></label>
             <label>Máximo de dispositivos<input name="max_dispositivos" type="number" min="0" max="10000" required /></label>
             <button className="btn" disabled={busy}>Crear plan</button></form>
-          <ul className="items">{datos.planes.map((p) => <li key={p.id}><b>{p.nombre}</b> · {clp(p.precio_mensual)} / mes · {p.max_unidades} unidades · {p.max_residentes} residentes · {p.max_dispositivos} dispositivos
-            <button className="mini" disabled={busy} onClick={() => accion(() => req("PATCH", `/saas/planes/${p.id}`, { activo: !p.activo }))}>{p.activo ? "Retirar de nuevas contrataciones" : "Habilitar contrataciones"}</button></li>)}</ul></section>
+          {datos.planes.length === 0 ? <p className="vacio">No hay planes creados.</p> : <ul className="items">{datos.planes.map((p) => <li key={p.id}><b>{p.nombre}</b> · {clp(p.precio_mensual)} / mes · {p.max_unidades} unidades · {p.max_residentes} residentes · {p.max_dispositivos} dispositivos
+            <button type="button" className="mini" disabled={busy} onClick={() => accion(() => req("PATCH", `/saas/planes/${p.id}`, { activo: !p.activo }))}>{p.activo ? "Retirar de nuevas contrataciones" : "Habilitar contrataciones"}</button></li>)}</ul>}</section>
       </>}
       {tab === "suscripciones" && <>
         <section className="gestion-card"><h3>Asignar o renovar contrato</h3><form className="gestion-form" onSubmit={form(({ edificio_id, ...d }) => {
@@ -142,7 +143,7 @@ export default function Comercial({ sess, edificios }) {
       </>}
       {tab === "soporte" && <>
         {datos.soporte.length === 0 && <p className="vacio">No hay solicitudes de soporte.</p>}
-        <ul className="items">{datos.soporte.map((t) => <li key={t.id}><button className="mini" disabled={busy} onClick={() => ver(async () => setTicket(await req("GET", `/edificios/${t.edificio_id}/soporte/${t.id}`)))}>{t.titulo}</button> · {t.edificio_id} · {t.estado}</li>)}</ul>
+        <ul className="items">{datos.soporte.map((t) => <li key={t.id}><button type="button" className="mini" disabled={busy} onClick={() => ver(async () => setTicket(await req("GET", `/edificios/${t.edificio_id}/soporte/${t.id}`)))}>{t.titulo}</button> · {t.edificio_id} · {t.estado}</li>)}</ul>
         {ticket && <section className="gestion-card"><h3>{ticket.titulo}</h3><ul className="items">{ticket.mensajes.map((m) => <li key={m.id}>{m.texto}</li>)}</ul>
           <form className="gestion-form" onSubmit={form(async (d) => { await req("POST", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}/mensajes`, d); setTicket(await req("GET", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}`)); })}>
             <label>Respuesta de soporte<textarea name="texto" minLength={3} maxLength={6000} required /></label><label>Estado de atención<select name="estado" defaultValue={ticket.estado}><option value="abierto">Abierto</option><option value="en_progreso">En progreso</option><option value="resuelto">Resuelto</option></select></label>

@@ -7,6 +7,8 @@ export default function RetornoPasarela() {
   const [estado, setEstado] = useState({ cargando: true, ok: false, texto: "Confirmando pago…" });
 
   useEffect(() => {
+    const saved = window.localStorage.getItem("fachada_tema");
+    document.documentElement.setAttribute("data-theme", saved === "oscuro" ? "dark" : "light");
     const params = new URLSearchParams(window.location.search);
     const tbkCancelado = params.get("TBK_TOKEN") && !params.get("token_ws");
     const token = params.get("token_ws") || params.get("payment_id") || params.get("token") || "";

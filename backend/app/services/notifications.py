@@ -12,10 +12,11 @@ from . import email, push_sms, whatsapp
 
 
 def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=True):
-    clave = clave or str(uuid4())
+    clave = str(clave or uuid4())[:120]
+    titulo_limpio = str(titulo or "")[:160]
     total = 0
     for r in residentes:
-        if not r.activo or r.edificio_id != edificio_id:
+        if not r or not r.activo or r.edificio_id != edificio_id:
             continue
         canales = ["app"]
         if externos and r.email and email.configurado():
@@ -34,7 +35,7 @@ def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=T
                                                         Notificacion.clave == clave, Notificacion.canal == canal)):
                 continue
             db.add(Notificacion(edificio_id=edificio_id, residente_id=r.id, clave=clave, canal=canal,
-                                titulo=titulo, texto=texto, estado="disponible" if canal == "app" else "pendiente"))
+                                titulo=titulo_limpio, texto=texto, estado="disponible" if canal == "app" else "pendiente"))
             total += 1
         db.flush()
     return total

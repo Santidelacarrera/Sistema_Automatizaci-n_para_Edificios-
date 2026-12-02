@@ -1,13 +1,20 @@
 # Inventario de endpoints
 
-Generado desde las rutas FastAPI el 2026-11-16. El contrato de campos/respuestas est? en `/openapi.json` y `/docs` de la API.
+Generado e inspeccionado directamente desde las rutas registradas en FastAPI (`backend/app/main.py`) el 2026-12-02. El contrato completo de esquemas, códigos y respuestas está en `/openapi.json` y `/docs` de la API (habilitados en desarrollo; deshabilitados en `ENTORNO=produccion`).
 
-Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladores. Las rutas SaaS exigen superadmin. Los recursos de comunidad se autorizan adem?s por edificio y recurso. No suministre tokens en la URL.
+- **Autenticación:** `Bearer` JWT en rutas de usuario (`/auth/*`, `/edificios/*`, `/saas/*`, `/ws/edificios/{edificio_id}?token=...`); `X-Device-Key` en lectores y controladores (`/api/v1/{edificio_id}/validar-acceso` y `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/*`).
+- **Autorización:** las rutas `/saas/*` y gestión global de `/edificios` exigen `superadmin`; los recursos por edificio validan pertenencia multi-tenant (`tenant_of`) y rol (`admin`, `conserje`, `residente`). Nunca suministre tokens Bearer en la URL HTTP (solo el handshake WebSocket acepta `?token=` en `/ws/edificios/{edificio_id}`).
+- **Versionamiento:** todas las rutas de negocio (excepto `/health`, `/ready`, `/metrics`, `/ws/*` y rutas nativas `/api/v1/*`) están expuestas también bajo el prefijo espejo `/api/v1/...`.
 
-| M?todo | Ruta | Implementaci?n |
+| Método | Ruta | Implementación |
 |---|---|---|
-| POST | `/auth/login` | [login](../backend/app/routers/auth.py) |
 | POST | `/api/v1/{edificio_id}/validar-acceso` | [validar_acceso](../backend/app/routers/devices.py) |
+| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/heartbeat` | [heartbeat](../backend/app/routers/iot.py) |
+| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/comandos/obtener` | [obtener](../backend/app/routers/iot.py) |
+| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/comandos/{comando_id}/confirmar` | [confirmar](../backend/app/routers/iot.py) |
+| POST | `/auth/login` | [login](../backend/app/routers/auth.py) |
+| POST | `/auth/recuperar/solicitar` | [solicitar_recuperacion](../backend/app/routers/auth.py) |
+| POST | `/auth/recuperar/confirmar` | [confirmar_recuperacion](../backend/app/routers/auth.py) |
 | POST | `/edificios/{edificio_id}/unidades` | [crear_unidad](../backend/app/routers/edificio.py) |
 | POST | `/edificios/{edificio_id}/lecturas` | [cargar_lectura](../backend/app/routers/edificio.py) |
 | POST | `/edificios/{edificio_id}/gastos-comunes/generar` | [generar_gastos](../backend/app/routers/edificio.py) |
@@ -48,6 +55,14 @@ Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladore
 | PATCH | `/edificios/{edificio_id}/espacios/{espacio_id}` | [editar_espacio](../backend/app/routers/comunidad.py) |
 | POST | `/edificios/{edificio_id}/cobranza/intereses` | [cobrar_intereses](../backend/app/routers/comunidad.py) |
 | GET | `/edificios/{edificio_id}/finanzas/resumen` | [resumen_finanzas](../backend/app/routers/comunidad.py) |
+| POST | `/edificios/{edificio_id}/reservas-espacio/{reserva_id}/garantia` | [gestionar_garantia_reserva](../backend/app/routers/comunidad.py) |
+| POST | `/edificios/{edificio_id}/reservas-espacio/{reserva_id}/penalizar` | [penalizar_reserva](../backend/app/routers/comunidad.py) |
+| POST | `/edificios/{edificio_id}/comunicados-torre` | [comunicado_por_torre](../backend/app/routers/comunidad.py) |
+| GET | `/edificios/{edificio_id}/espacios-comunes/estadisticas` | [estadisticas_espacios](../backend/app/routers/comunidad.py) |
+| POST | `/edificios/{edificio_id}/reservas-espacio/{reserva_id}/resolver` | [resolver_reserva](../backend/app/routers/comunidad.py) |
+| GET | `/edificios/{edificio_id}/espacios-comunes/{espacio_id}/bloqueos` | [listar_bloqueos_espacio](../backend/app/routers/comunidad.py) |
+| POST | `/edificios/{edificio_id}/espacios-comunes/{espacio_id}/bloqueos` | [crear_bloqueo_espacio](../backend/app/routers/comunidad.py) |
+| DELETE | `/edificios/{edificio_id}/espacios-comunes/bloqueos/{bloqueo_id}` | [eliminar_bloqueo_espacio](../backend/app/routers/comunidad.py) |
 | GET | `/edificios/{edificio_id}/residentes` | [listar_residentes](../backend/app/routers/administracion.py) |
 | POST | `/edificios/{edificio_id}/residentes` | [crear_residente](../backend/app/routers/administracion.py) |
 | PATCH | `/edificios/{edificio_id}/residentes/{residente_id}` | [editar_residente](../backend/app/routers/administracion.py) |
@@ -71,7 +86,11 @@ Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladore
 | POST | `/edificios/{edificio_id}/dispositivos/rotar-clave` | [rotar_clave_dispositivo](../backend/app/routers/administracion.py) |
 | GET | `/edificios/{edificio_id}/residentes/{residente_id}/datos-personales` | [datos_personales](../backend/app/routers/administracion.py) |
 | POST | `/edificios/{edificio_id}/residentes/{residente_id}/anonimizar` | [anonimizar_residente](../backend/app/routers/administracion.py) |
+| POST | `/edificios/{edificio_id}/residentes/{residente_id}/mfa/reset` | [resetear_mfa_residente](../backend/app/routers/administracion.py) |
+| GET | `/webhooks/whatsapp` | [whatsapp_verify](../backend/app/routers/webhooks.py) |
+| POST | `/webhooks/whatsapp/cloud` | [whatsapp_cloud_webhook](../backend/app/routers/webhooks.py) |
 | POST | `/webhooks/whatsapp` | [whatsapp_webhook](../backend/app/routers/webhooks.py) |
+| POST | `/webhooks/pagos/{proveedor}` | [pagos_webhook](../backend/app/routers/webhooks.py) |
 | GET | `/edificios` | [listar_edificios](../backend/app/routers/administracion.py) |
 | GET | `/edificios/{edificio_id}/notificaciones` | [notificaciones](../backend/app/routers/operaciones.py) |
 | POST | `/edificios/{edificio_id}/notificaciones/{notificacion_id}/leer` | [leer](../backend/app/routers/operaciones.py) |
@@ -89,6 +108,37 @@ Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladore
 | GET | `/edificios/{edificio_id}/mantenimientos` | [planes](../backend/app/routers/operaciones.py) |
 | POST | `/edificios/{edificio_id}/mantenimientos` | [crear_plan](../backend/app/routers/operaciones.py) |
 | PATCH | `/edificios/{edificio_id}/mantenimientos/{plan_id}` | [activar_plan](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/personal` | [listar_personal](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/personal` | [crear_personal](../backend/app/routers/operaciones.py) |
+| PATCH | `/edificios/{edificio_id}/personal/{trabajador_id}` | [actualizar_personal](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/personal/asistencia` | [listar_asistencia_personal](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/personal/asistencia` | [registrar_asistencia_personal](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/registros-comunidad` | [listar_registros_comunidad](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/registros-comunidad` | [crear_registro_comunidad](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/visitas-recurrentes` | [listar_visitas_recurrentes](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/visitas-recurrentes` | [crear_visita_recurrente](../backend/app/routers/operaciones.py) |
+| DELETE | `/edificios/{edificio_id}/visitas-recurrentes/{visita_id}` | [desactivar_visita_recurrente](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/adjuntos/{entidad}/{entidad_id}` | [listar_adjuntos](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/adjuntos/{entidad}/{entidad_id}` | [subir_adjunto](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/adjuntos/{entidad}/{entidad_id}/{adjunto_id}/descargar` | [descargar_adjunto](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/push/suscribir` | [suscribir_push](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/notificaciones/enviar-externo` | [enviar_notificacion_externa](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/padron-copropietarios` | [padron_copropietarios](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/contabilidad/presupuestos/{presupuesto_id}/aprobar` | [aprobar_presupuesto_asamblea](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/encuestas` | [listar_encuestas](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/encuestas` | [crear_encuesta](../backend/app/routers/operaciones.py) |
+| PATCH | `/edificios/{edificio_id}/encuestas/{encuesta_id}` | [actualizar_encuesta](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/encuestas/{encuesta_id}/responder` | [responder_encuesta](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/porteria/ingresos` | [listar_ingresos_porteria](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/porteria/ingresos` | [registrar_ingreso_porteria](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/porteria/ingresos/{registro_id}/salida` | [registrar_salida_porteria](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/proveedores/kpis` | [kpis_proveedores](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/cotizaciones` | [listar_cotizaciones](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/cotizaciones` | [crear_cotizacion](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/cotizaciones/{cotizacion_id}/seleccionar` | [seleccionar_cotizacion](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/reglamentos` | [listar_reglamentos](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/reglamentos` | [crear_reglamento](../backend/app/routers/operaciones.py) |
+| PATCH | `/edificios/{edificio_id}/reglamentos/{reglamento_id}` | [actualizar_reglamento](../backend/app/routers/operaciones.py) |
 | POST | `/edificios/{edificio_id}/asambleas` | [crear](../backend/app/routers/asambleas.py) |
 | GET | `/edificios/{edificio_id}/asambleas` | [listar](../backend/app/routers/asambleas.py) |
 | POST | `/edificios/{edificio_id}/asambleas/{asamblea_id}/participantes` | [participante](../backend/app/routers/asambleas.py) |
@@ -96,37 +146,74 @@ Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladore
 | POST | `/edificios/{edificio_id}/asambleas/{asamblea_id}/asistencia` | [asistencia](../backend/app/routers/asambleas.py) |
 | POST | `/edificios/{edificio_id}/asambleas/{asamblea_id}/votos` | [votar](../backend/app/routers/asambleas.py) |
 | POST | `/edificios/{edificio_id}/asambleas/{asamblea_id}/cerrar` | [cerrar](../backend/app/routers/asambleas.py) |
+| GET | `/edificios/{edificio_id}/asambleas/informe-comite` | [informe_comite](../backend/app/routers/asambleas.py) |
+| GET | `/edificios/{edificio_id}/asambleas/informe-comite.pdf` | [informe_comite_pdf](../backend/app/routers/asambleas.py) |
 | GET | `/edificios/{edificio_id}/asambleas/{asamblea_id}` | [detalle](../backend/app/routers/asambleas.py) |
+| GET | `/edificios/{edificio_id}/asambleas/{asamblea_id}/compromisos` | [listar_compromisos](../backend/app/routers/asambleas.py) |
+| POST | `/edificios/{edificio_id}/asambleas/{asamblea_id}/compromisos` | [crear_compromiso](../backend/app/routers/asambleas.py) |
+| PATCH | `/edificios/{edificio_id}/asambleas/{asamblea_id}/compromisos/{compromiso_id}` | [actualizar_compromiso](../backend/app/routers/asambleas.py) |
+| GET | `/edificios/{edificio_id}/asambleas/{asamblea_id}/acta.pdf` | [acta_pdf](../backend/app/routers/asambleas.py) |
 | POST | `/edificios` | [crear](../backend/app/routers/gestion.py) |
 | PATCH | `/edificios/{edificio_id}` | [editar](../backend/app/routers/gestion.py) |
 | POST | `/auth/logout` | [logout](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/pagos` | [pagos](../backend/app/routers/gestion.py) |
 | POST | `/edificios/{edificio_id}/pagos/{pago_id}/revertir` | [revertir](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/pagos/{pago_id}/conciliar` | [conciliar_pago_manual](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/dashboard` | [dashboard](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/auditoria` | [auditoria](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/finanzas/exportar.csv` | [exportar](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/automatizaciones` | [config_automatizaciones](../backend/app/routers/gestion.py) |
 | PUT | `/edificios/{edificio_id}/automatizaciones` | [guardar_automatizaciones](../backend/app/routers/gestion.py) |
 | POST | `/edificios/{edificio_id}/automatizaciones/ejecutar` | [ejecutar_automatizaciones](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/contabilidad/movimientos` | [listar_movimientos_contables](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/contabilidad/movimientos` | [registrar_movimiento_contable](../backend/app/routers/gestion.py) |
+| PATCH | `/edificios/{edificio_id}/contabilidad/movimientos/{movimiento_id}` | [actualizar_movimiento_contable](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/contabilidad/presupuestos` | [listar_presupuestos](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/contabilidad/presupuestos` | [guardar_presupuesto](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/contabilidad/balance` | [balance_y_estado_financiero](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/convenios-pago` | [listar_convenios](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/convenios-pago` | [crear_convenio](../backend/app/routers/gestion.py) |
+| PATCH | `/edificios/{edificio_id}/convenios-pago/{convenio_id}` | [actualizar_convenio](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/cargos/{cargo_id}/ajustar` | [ajustar_cargo](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/pagos/pasarela/iniciar` | [iniciar_pago_pasarela](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/pagos/pasarela/confirmar-token` | [confirmar_pago_por_token](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/pagos/pasarela/{tx_id}/confirmar` | [confirmar_pago_pasarela](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/ia/analisis` | [analisis_ia](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/ia/asistente` | [asistente_ia](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/mi-perfil` | [ver_mi_perfil](../backend/app/routers/gestion.py) |
+| PATCH | `/edificios/{edificio_id}/mi-perfil` | [actualizar_mi_perfil](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/buscar` | [buscar_global](../backend/app/routers/gestion.py) |
+| DELETE | `/edificios/{edificio_id}` | [eliminar_o_desactivar_edificio](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/unidades/{unidad_id}/historial` | [historial_unidad](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/finanzas/multas` | [aplicar_multa](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/finanzas/fondo-reserva` | [ver_fondo_reserva](../backend/app/routers/gestion.py) |
+| POST | `/edificios/{edificio_id}/finanzas/fondo-reserva` | [registrar_fondo_reserva](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/medidores/comparar` | [comparar_medidores](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/calendario` | [calendario_comunitario](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/estructura` | [estructura_edificio](../backend/app/routers/gestion.py) |
+| PATCH | `/edificios/{edificio_id}/unidades/{unidad_id}/ubicacion` | [actualizar_ubicacion_unidad](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/accesos/anomalias` | [detectar_anomalias_acceso](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/accesos/forense` | [historial_forense_accesos](../backend/app/routers/gestion.py) |
+| GET | `/edificios/{edificio_id}/eventos/resumen` | [resumen_eventos](../backend/app/routers/gestion.py) |
 | GET | `/edificios/{edificio_id}/documentos` | [listar](../backend/app/routers/documentos.py) |
 | POST | `/edificios/{edificio_id}/documentos` | [subir](../backend/app/routers/documentos.py) |
 | GET | `/edificios/{edificio_id}/documentos/{documento_id}/estado` | [estado](../backend/app/routers/documentos.py) |
 | GET | `/edificios/{edificio_id}/documentos/{documento_id}/descargar` | [descargar](../backend/app/routers/documentos.py) |
 | POST | `/edificios/{edificio_id}/documentos/{documento_id}/versiones` | [version](../backend/app/routers/documentos.py) |
 | POST | `/edificios/{edificio_id}/documentos/preguntar` | [preguntar](../backend/app/routers/documentos.py) |
+| GET | `/edificios/{edificio_id}/documentos/{documento_id}/inteligencia` | [inteligencia_documento](../backend/app/routers/documentos.py) |
+| POST | `/edificios/{edificio_id}/documentos/comparar` | [comparar_documentos](../backend/app/routers/documentos.py) |
 | POST | `/auth/mfa/preparar` | [preparar](../backend/app/routers/mfa.py) |
 | POST | `/auth/mfa/confirmar` | [confirmar](../backend/app/routers/mfa.py) |
 | GET | `/edificios/{edificio_id}/unidades/{unidad_id}/estado-cuenta.pdf` | [estado_cuenta](../backend/app/routers/reportes.py) |
 | GET | `/edificios/{edificio_id}/pagos/{pago_id}/comprobante.pdf` | [comprobante](../backend/app/routers/reportes.py) |
+| GET | `/edificios/{edificio_id}/finanzas/resumen.pdf` | [resumen_finanzas_pdf](../backend/app/routers/reportes.py) |
 | GET | `/edificios/{edificio_id}/dispositivos` | [listar](../backend/app/routers/iot.py) |
 | POST | `/edificios/{edificio_id}/dispositivos` | [registrar](../backend/app/routers/iot.py) |
 | PATCH | `/edificios/{edificio_id}/dispositivos/{dispositivo_id}` | [activar](../backend/app/routers/iot.py) |
 | POST | `/edificios/{edificio_id}/dispositivos/{dispositivo_id}/rotar` | [rotar](../backend/app/routers/iot.py) |
 | POST | `/edificios/{edificio_id}/dispositivos/{dispositivo_id}/abrir` | [abrir](../backend/app/routers/iot.py) |
 | GET | `/edificios/{edificio_id}/dispositivos/{dispositivo_id}/comandos` | [historial](../backend/app/routers/iot.py) |
-| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/heartbeat` | [heartbeat](../backend/app/routers/iot.py) |
-| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/comandos/obtener` | [obtener](../backend/app/routers/iot.py) |
-| POST | `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/comandos/{comando_id}/confirmar` | [confirmar](../backend/app/routers/iot.py) |
 | GET | `/saas/clientes` | [clientes](../backend/app/routers/comercial.py) |
 | POST | `/saas/clientes` | [crear_cliente](../backend/app/routers/comercial.py) |
 | GET | `/saas/planes` | [planes](../backend/app/routers/comercial.py) |
@@ -141,10 +228,23 @@ Autenticaci?n: Bearer en rutas de usuario; X-Device-Key en lectores/controladore
 | GET | `/saas/metricas` | [metricas](../backend/app/routers/comercial.py) |
 | GET | `/saas/soporte` | [soporte_global](../backend/app/routers/comercial.py) |
 | GET | `/edificios/{edificio_id}/soporte` | [soporte](../backend/app/routers/comercial.py) |
+| GET | `/saas/organizaciones` | [listar_organizaciones](../backend/app/routers/comercial.py) |
+| POST | `/saas/organizaciones` | [crear_organizacion](../backend/app/routers/comercial.py) |
+| POST | `/saas/organizaciones/{org_id}/miembros` | [agregar_miembro_organizacion](../backend/app/routers/comercial.py) |
+| POST | `/saas/onboarding` | [onboarding_edificio](../backend/app/routers/comercial.py) |
+| GET | `/saas/errores` | [listar_errores_ops](../backend/app/routers/comercial.py) |
 | POST | `/edificios/{edificio_id}/soporte` | [nuevo_ticket](../backend/app/routers/comercial.py) |
 | GET | `/edificios/{edificio_id}/soporte/{ticket_id}` | [detalle_ticket](../backend/app/routers/comercial.py) |
 | POST | `/edificios/{edificio_id}/soporte/{ticket_id}/mensajes` | [responder_ticket](../backend/app/routers/comercial.py) |
+| POST | `/edificios/{edificio_id}/ia/indexar` | [indexar](../backend/app/routers/memoria_qa.py) |
+| POST | `/edificios/{edificio_id}/ia/preguntar` | [preguntar](../backend/app/routers/memoria_qa.py) |
+| GET | `/edificios/{edificio_id}/ia/memoria` | [listar_memoria](../backend/app/routers/memoria_qa.py) |
+| POST | `/edificios/{edificio_id}/ia/memoria` | [guardar_memoria_manual](../backend/app/routers/memoria_qa.py) |
+| DELETE | `/edificios/{edificio_id}/ia/memoria/{memoria_id}` | [desactivar_memoria](../backend/app/routers/memoria_qa.py) |
+| GET | `/edificios/{edificio_id}/ia/auditoria` | [auditoria_ia](../backend/app/routers/memoria_qa.py) |
 | GET | `/health` | [health](../backend/app/main.py) |
+| GET | `/metrics` | [metrics](../backend/app/main.py) |
 | GET | `/ready` | [ready](../backend/app/main.py) |
+| WS | `/ws/edificios/{edificio_id}` | [ws_edificio](../backend/app/main.py) |
 
-Total: 140 operaciones HTTP. La cantidad de rutas no es una medida de cumplimiento funcional.
+Total: 238 operaciones canónicas (HTTP + WebSocket), además de sus alias `/api/v1/*`. La cantidad de rutas no es una medida de cumplimiento funcional.

@@ -80,13 +80,23 @@ def sincronizar_ntp(nic):
         return False
 
 
-def abrir():
+def abrir(wdt=None):
     if config.SIMULAR:
         log("SIMULADO: relé activo %d ms" % config.RELAY_MS)
         return
+    if wdt:
+        wdt.feed()
     relay.value(1)
-    time.sleep_ms(config.RELAY_MS)
-    relay.value(0)
+    if led:
+        led.value(1)
+    try:
+        time.sleep_ms(config.RELAY_MS)
+    finally:
+        relay.value(0)
+        if led:
+            led.value(0)
+        if wdt:
+            wdt.feed()
 
 
 def _post_http(url, data, headers, timeout_s):
@@ -114,14 +124,22 @@ def enviar(token, tipo, wdt=None):
     url = "%s/api/v1/%s/validar-acceso" % (api_base, config.EDIFICIO_ID)
     headers = {"Content-Type": "application/json", "X-Device-Key": config.DEVICE_KEY}
     timeout_s = getattr(config, "TIMEOUT_HTTP_S", 3)
+    ultimo_codigo = None
     for intento in range(1 + config.REINTENTOS):
         if wdt:
             wdt.feed()
         resp = None
         try:
             resp = _post_http(url, ujson.dumps(cuerpo), headers, timeout_s)
-            if resp.status_code != 200:
-                return resp.status_code, False
+            ultimo_codigo = resp.status_code
+            if ultimo_codigo in (502, 503, 504):
+                # Error transitorio (base ocupada o proxy reiniciando): se reintenta como fallo de red.
+                log("servidor ocupado (%d), intento %d" % (ultimo_codigo, intento + 1))
+                if intento < config.REINTENTOS:
+                    time.sleep_ms(config.REINTENTO_MS)
+                continue
+            if ultimo_codigo != 200:
+                return ultimo_codigo, False
             try:
                 datos = ujson.loads(resp.text)
             except ValueError:
@@ -129,11 +147,12 @@ def enviar(token, tipo, wdt=None):
             return 200, isinstance(datos, dict) and datos.get("abrir") is True
         except Exception as e:  # error de red: se reintenta; una respuesta 403 nunca se reintenta
             log("red, intento %d: %s" % (intento + 1, e))
-            time.sleep_ms(config.REINTENTO_MS)
+            if intento < config.REINTENTOS:
+                time.sleep_ms(config.REINTENTO_MS)
         finally:
             if resp:
                 resp.close()
-    return None, False
+    return ultimo_codigo, False
 
 
 def main():
@@ -173,7 +192,7 @@ def main():
         codigo, autorizado = enviar(token, tipo, wdt=wdt)
         if autorizado:
             log("ABRE %s" % _enmascarar(token))
-            abrir()
+            abrir(wdt=wdt)
         elif codigo is None:
             log("sin respuesta del servidor: no se abre %s" % _enmascarar(token))
         else:

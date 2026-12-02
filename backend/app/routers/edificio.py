@@ -30,6 +30,8 @@ def _ed(db: Session, user: Principal, edificio_id: str) -> Edificio:
     ed = db.get(Edificio, edificio_id)
     if not ed:
         raise HTTPException(404, "Edificio no existe")
+    if not ed.activo and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Edificio suspendido")
     return ed
 
 
@@ -142,6 +144,8 @@ def deuda(edificio_id: str, unidad_id: int, user: User, db: Session = Depends(ge
 def reservar_visita(edificio_id: str, body: VisitaIn, user: User, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     u = _unidad_propia(db, user, ed, body.unidad_id)
+    if body.hasta <= ahora_local():
+        raise HTTPException(422, "La ventana de la visita ya expiró")
     try:
         v = access.reservar_visita(db, ed, u.id, body.nombre_visita, body.desde, body.hasta,
                                    body.patente, body.usa_estacionamiento, body.usos_max)
@@ -166,6 +170,8 @@ def reservar_espacio(edificio_id: str, body: ReservaEspacioIn, user: User, db: S
         raise HTTPException(404, "Espacio no existe")
     if body.hasta <= body.desde:
         raise HTTPException(422, "Rango horario inválido")
+    if body.desde < ahora_local() - timedelta(minutes=5):
+        raise HTTPException(422, {"motivos": ["No se pueden crear reservas en el pasado"]})
     if esp.aforo and body.asistentes > esp.aforo:
         raise HTTPException(422, {"motivos": [f"Aforo máximo de {esp.nombre}: {esp.aforo} personas"]})
     choque = db.scalar(select(func.count(ReservaEspacio.id)).where(
@@ -216,8 +222,8 @@ def cancelar_reserva(edificio_id: str, reserva_id: int, user: User, db: Session 
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Reserva no existe")
     _unidad_propia(db, user, ed, r.unidad_id)  # residente sólo cancela las de su unidad
-    if r.estado not in _ESTADOS_RESERVA_ACTIVA:
-        raise HTTPException(409, "La reserva ya estaba cancelada")
+    if r.estado not in (*_ESTADOS_RESERVA_ACTIVA, "pendiente"):
+        raise HTTPException(409, "La reserva ya estaba cancelada o rechazada")
     ahora = ahora_local()
     if r.hasta <= ahora:
         raise HTTPException(409, "La reserva ya terminó")

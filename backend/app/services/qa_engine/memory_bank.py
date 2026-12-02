@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from ...config import utcnow
 from ...memory_models import MemoriaEntidad, MemoriaEpisodica, MensajeMemoria, SesionMemoria
-from .query_expansion import normalizar_texto
+from .query_expansion import normalizar_texto, tokenizar
 
 
 def obtener_o_crear_sesion(
@@ -135,8 +135,10 @@ def buscar_memorias_episodicas(
     set_toks = set(tokens)
     puntuados = []
     for m in candidatos:
-        texto = normalizar_texto(f"{m.clave_tema} {m.resumen} {' '.join(m.hechos_clave_json or [])}")
-        hits = sum(1 for t in set_toks if t in texto)
+        crudo = f"{m.clave_tema} {m.resumen} {' '.join(m.hechos_clave_json or [])}"
+        texto = normalizar_texto(crudo)
+        toks_doc = set(tokenizar(crudo))
+        hits = sum(1 for t in set_toks if t in toks_doc or (len(t) >= 4 and t in texto))
         if hits > 0:
             puntuados.append((hits, m.id, m))
     puntuados.sort(key=lambda x: (-x[0], -x[1]))
@@ -210,8 +212,10 @@ def buscar_memorias_entidad(
     set_toks = set(tokens)
     puntuados = []
     for e in rows:
-        texto = normalizar_texto(f"{e.entidad_tipo} {e.entidad_clave} {' '.join(e.hechos_verificados or [])}")
-        hits = sum(1 for t in set_toks if t in texto)
+        crudo = f"{e.entidad_tipo} {e.entidad_clave} {' '.join(e.hechos_verificados or [])}"
+        texto = normalizar_texto(crudo)
+        toks_doc = set(tokenizar(crudo))
+        hits = sum(1 for t in set_toks if t in toks_doc or (len(t) >= 4 and t in texto))
         if normalizar_texto(e.entidad_clave).strip() in set_toks:
             hits += 10
         if hits > 0:

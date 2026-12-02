@@ -44,11 +44,17 @@ function ReservarVisita({ api, data, onChange }) {
     setBusy(true); setMsg(null); setQr(null);
     try {
       const r = await api.reservarVisita({ ...f, unidad_id: Number(f.unidad_id), nombre_visita: f.nombre_visita.trim() });
-      const url = await api.qrVisita(r.id);
-      setQr({ url, nombre: f.nombre_visita.trim(), depto: unidades.find((u) => u.id === Number(f.unidad_id))?.numero });
-      setMsg({ ok: true, t: "Visita reservada. Muestre o envíe el QR a la visita." });
+      const depto = unidades.find((u) => u.id === Number(f.unidad_id))?.numero;
+      const nombre = f.nombre_visita.trim();
       setF({ ...f, nombre_visita: "", patente: "" });
       onChange();
+      try {
+        const url = await api.qrVisita(r.id);
+        setQr({ url, nombre, depto });
+        setMsg({ ok: true, t: "Visita reservada. Muestre o envíe el QR a la visita." });
+      } catch {
+        setMsg({ ok: true, t: "Visita reservada, pero no se pudo cargar la vista previa del QR." });
+      }
     } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
     finally { setBusy(false); }
   };
@@ -218,8 +224,8 @@ function ListaReservas({ reservas, api, onCambio }) {
                 <>
                   {new Date(r.hasta) > new Date() && (
                     confirmar === r.id
-                      ? <span className="confirma">¿Cancelar? <button className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
-                      : <button className="mini" onClick={() => setConfirmar(r.id)} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
+                      ? <span className="confirma">¿Cancelar? <button type="button" className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button type="button" className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
+                      : <button type="button" className="mini" onClick={() => setConfirmar(r.id)} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
                   )}
                   {api.operar && (
                     <>{" "}

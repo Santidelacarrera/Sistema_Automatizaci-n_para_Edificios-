@@ -7,6 +7,7 @@ import Dispositivos from "./Dispositivos";
 
 const TITULOS = { resumen: "Resumen", incidencias: "Incidencias", proveedores: "Proveedores y mantenimiento", contabilidad: "Contabilidad", personal: "Personal y comunidad", ia: "Asistente IA", asambleas: "Asambleas", documentos: "Documentos", encuestas: "Encuestas", notificaciones: "Notificaciones", automatizaciones: "Automatizaciones", dispositivos: "Dispositivos", soporte: "Soporte", suscripcion: "Mi suscripción" };
 const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedores: "/proveedores", contabilidad: "/contabilidad/balance", personal: "/personal", ia: "/ia/analisis", asambleas: "/asambleas", documentos: "/documentos", encuestas: "/encuestas", notificaciones: "/notificaciones", automatizaciones: "/automatizaciones", dispositivos: "/dispositivos", soporte: "/soporte", suscripcion: "/suscripcion" };
+const RESUMEN_ETQ = { unidades: "Unidades", residentes: "Residentes activos", ocupacion_pct: "Ocupación (%)", ingresos_mes: "Ingresos del mes", deuda: "Deuda total", saldo_favor: "Anticipos disponibles", deuda_vencida: "Deuda vencida", incidencias_abiertas: "Incidencias abiertas", incidencias_criticas: "Incidencias críticas", ordenes_pendientes: "Órdenes por aprobar", encomiendas_pendientes: "Paquetes por retirar" };
 const datosForm = (e) => Object.fromEntries(new FormData(e.currentTarget));
 
 export default function Operaciones({ api, esAdmin }) {
@@ -54,7 +55,7 @@ export default function Operaciones({ api, esAdmin }) {
       }
     } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: mensajeError(e) }); }
   };
-  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setMsg(null); cargar(tab); return () => { secuencia.current++; detalleSeq.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setRespuesta(null); setMsg(null); cargar(tab); return () => { secuencia.current++; detalleSeq.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!esAdmin) return;
     Promise.all([request("GET", "/residentes"), request("GET", "/proveedores"), request("GET", "/mantenimientos")])
@@ -101,12 +102,13 @@ export default function Operaciones({ api, esAdmin }) {
     <header className="vista-cab"><h2>Gestión comunitaria</h2><p>Seguimiento, acuerdos y documentos de su comunidad.</p></header>
     <nav className="gestion-tabs" aria-label="Módulos de comunidad">
       {Object.entries(TITULOS).filter(([k]) => esAdmin || !["resumen", "proveedores", "contabilidad", "personal", "ia", "automatizaciones", "dispositivos", "soporte", "suscripcion"].includes(k)).map(([k, v]) =>
-        <button key={k} className={`tab ${tab === k ? "on" : ""}`} aria-current={tab === k ? "page" : undefined} onClick={() => {
+        <button key={k} type="button" className={`tab ${tab === k ? "on" : ""}`} aria-current={tab === k ? "page" : undefined} onClick={() => {
           if (k !== tab) { secuencia.current++; setDatos(null); setDetalle(null); setTab(k); }
         }}>{v}</button>)}
     </nav>
     <Estado msg={msg} />
     {!datos && !msg && <p role="status">Cargando…</p>}
+    {!datos && msg && !msg.ok && <p><button type="button" className="btn sec" disabled={busy} onClick={() => { setMsg(null); cargar(tab); }}>Reintentar</button></p>}
     {tab === "dispositivos" && esAdmin && <Dispositivos api={api} lista={datos} recargar={() => cargar()} />}
 
     {tab === "suscripcion" && esAdmin && datos && <section className="gestion-card"><h3>Contrato de la comunidad</h3>
@@ -128,7 +130,7 @@ export default function Operaciones({ api, esAdmin }) {
     </>}
 
     {tab === "resumen" && esAdmin && datos && <>
-      <div className="gestion-indicadores">{Object.entries(datos).map(([k, v]) => <article key={k}><span>{({ unidades: "Unidades", residentes: "Residentes activos", ocupacion_pct: "Ocupación (%)", ingresos_mes: "Ingresos del mes", deuda: "Deuda total", saldo_favor: "Anticipos disponibles", deuda_vencida: "Deuda vencida", incidencias_abiertas: "Incidencias abiertas", incidencias_criticas: "Incidencias críticas", ordenes_pendientes: "Órdenes por aprobar", encomiendas_pendientes: "Paquetes por retirar" })[k]}</span><strong>{["ingresos_mes", "deuda", "saldo_favor", "deuda_vencida"].includes(k) ? clp(v) : v}</strong></article>)}</div>
+      <div className="gestion-indicadores">{Object.entries(datos).filter(([k]) => RESUMEN_ETQ[k]).map(([k, v]) => <article key={k}><span>{RESUMEN_ETQ[k]}</span><strong>{["ingresos_mes", "deuda", "saldo_favor", "deuda_vencida"].includes(k) ? clp(v) : v}</strong></article>)}</div>
       <section className="gestion-card"><h3>Registrar unidad</h3><form className="fila-form" onSubmit={enviar("/unidades", (d) => ({ ...d, coeficiente: Number(d.coeficiente), estacionamientos: Number(d.estacionamientos) }))}>
         <label>Número de unidad<input name="numero" required maxLength={20} /></label>
         <label>Coeficiente (0 a 1)<input name="coeficiente" type="number" step="0.000001" min="0.000001" max="1" required /></label>
@@ -137,12 +139,12 @@ export default function Operaciones({ api, esAdmin }) {
         <button className="btn" disabled={busy}>Registrar unidad</button>
       </form></section>
       <section className="gestion-card"><h3>Pagos y movimientos</h3>
-        <button className="btn sec" disabled={busy} onClick={() => accion(async () => { setPagos(await request("GET", "/pagos")); }, "Pagos actualizados.")}>Consultar pagos</button>{" "}
-        <button className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar("/finanzas/exportar.csv", "movimientos.csv"), "Archivo descargado.")}>Exportar movimientos CSV</button>
+        <button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => { setPagos(await request("GET", "/pagos")); }, "Pagos actualizados.")}>Consultar pagos</button>{" "}
+        <button type="button" className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar("/finanzas/exportar.csv", "movimientos.csv"), "Archivo descargado.")}>Exportar movimientos CSV</button>
         {pagos.length > 0 && <ul className="items">{pagos.map((p) => <li key={p.id}>{clp(p.monto)} · {p.fecha} · {p.referencia || p.ref_banco} · {p.revertido ? "Revertido" : "Registrado"}
-          <button className="mini" disabled={busy} onClick={() => accion(() => api.descargar(`/pagos/${p.id}/comprobante.pdf`, `comprobante-${p.id}.pdf`), "Comprobante descargado.")}>Comprobante PDF</button>
-          {!p.revertido && p.conciliado && <button className="mini" onClick={() => setReversa(p)}>Revertir pago {p.id}</button>}</li>)}</ul>}
-        {reversa && <form className="confirmar" onSubmit={async (e) => {
+          <button type="button" className="mini" disabled={busy} onClick={() => accion(() => api.descargar(`/pagos/${p.id}/comprobante.pdf`, `comprobante-${p.id}.pdf`), "Comprobante descargado.")}>Comprobante PDF</button>
+          {!p.revertido && p.conciliado && <button type="button" className="mini" onClick={() => setReversa(p)}>Revertir pago {p.id}</button>}</li>)}</ul>}
+        {reversa && <form className="confirmar" onKeyDown={(e) => { if (e.key === "Escape") setReversa(null); }} onSubmit={async (e) => {
           e.preventDefault(); const d = datosForm(e);
           const r = await accion(async () => {
             const res = await request("POST", `/pagos/${reversa.id}/revertir`, d);
@@ -217,14 +219,15 @@ export default function Operaciones({ api, esAdmin }) {
         <label>Contacto<input name="contacto" maxLength={160} /></label><label>Servicios<input name="servicio" maxLength={160} /></label>
         <label>Fin de contrato<input type="date" name="contrato_hasta" /></label><button className="btn" disabled={busy}>Registrar proveedor</button>
       </form></section>
-      <ul className="items">{datos?.map((p) => <li key={p.id}><b>{p.nombre}</b> · {p.rut} · {p.servicio}<p>{p.contacto}{p.contrato_hasta && ` · Contrato hasta ${p.contrato_hasta}`}</p></li>)}</ul>
+      {datos?.length === 0 ? <p className="vacio">No hay proveedores registrados.</p> :
+        <ul className="items">{datos?.map((p) => <li key={p.id}><b>{p.nombre}</b> · {p.rut} · {p.servicio}<p>{p.contacto}{p.contrato_hasta && ` · Contrato hasta ${p.contrato_hasta}`}</p></li>)}</ul>}
       <section className="gestion-card"><h3>Mantenimiento preventivo</h3><form className="gestion-form" onSubmit={enviar("/mantenimientos", (d) => ({ ...d, responsable_id: Number(d.responsable_id), intervalo_dias: Number(d.intervalo_dias) }), async () => setPlanes(await request("GET", "/mantenimientos")))}>
         <label>Tarea de mantenimiento<input name="titulo" minLength={3} maxLength={160} required /></label>
         <label>Responsable del mantenimiento<select name="responsable_id" required><option value="">Elegir</option>{opcionesPersonal}</select></label>
         <label>Intervalo en días<input name="intervalo_dias" type="number" min="1" max="3650" defaultValue="30" required /></label>
         <label>Próxima revisión<input name="proxima_fecha" type="date" required /></label><button className="btn" disabled={busy}>Programar mantenimiento</button>
-      </form><ul className="items">{planes.map((p) => <li key={p.id}>{p.titulo} · {p.proxima_fecha} · {p.activo ? "Activo" : "Pausado"}
-        <button className="mini" disabled={busy} onClick={() => accion(async () => { await request("PATCH", `/mantenimientos/${p.id}`, { activo: !p.activo }); setPlanes(await request("GET", "/mantenimientos")); })}>{p.activo ? "Pausar" : "Activar"}</button></li>)}</ul></section>
+      </form>{planes.length === 0 ? <p className="vacio">No hay planes de mantenimiento programados.</p> : <ul className="items">{planes.map((p) => <li key={p.id}>{p.titulo} · {p.proxima_fecha} · {p.activo ? "Activo" : "Pausado"}
+        <button type="button" className="mini" disabled={busy} onClick={() => accion(async () => { await request("PATCH", `/mantenimientos/${p.id}`, { activo: !p.activo }); setPlanes(await request("GET", "/mantenimientos")); })}>{p.activo ? "Pausar" : "Activar"}</button></li>)}</ul>}</section>
     </>}
 
     {tab === "asambleas" && <>
@@ -286,6 +289,7 @@ export default function Operaciones({ api, esAdmin }) {
           <label>Nueva versión de {d.titulo}<input type="file" name="file" accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg" required /></label><button className="btn" disabled={busy}>Guardar versión</button></form></details>}
       </li>)}</ul>
       <form className="gestion-form" onSubmit={async (e) => { e.preventDefault(); const d = datosForm(e); await accion(async () => setRespuesta(await request("POST", "/documentos/preguntar", { pregunta: d.pregunta, documentos: fuentes })), "Consulta completada."); }}>
+        {datos?.length > 0 && fuentes.length === 0 && <p className="nota">Marca uno o más documentos arriba para consultarlos.</p>}
         <label>Pregunta sobre los documentos seleccionados<textarea name="pregunta" minLength={3} maxLength={500} required /></label><button className="btn" disabled={busy || fuentes.length === 0 || fuentes.length > 25}>Consultar documentos</button>
       </form>
       {respuesta?.respuesta && <article className="gestion-card"><p>{respuesta.respuesta}</p>{respuesta.fuentes.map((f, i) => <blockquote key={i}><strong>{f.titulo} · página {f.pagina}</strong><p>{f.fragmento}</p></blockquote>)}</article>}
@@ -477,7 +481,7 @@ export default function Operaciones({ api, esAdmin }) {
           <button type="button" className="btn sec" disabled={busy} onClick={async (e) => {
             const ta = e.currentTarget.closest("section")?.querySelector("textarea[name='pregunta']");
             const preg = ta?.value?.trim() || "";
-            if (preg.length < 3) return;
+            if (preg.length < 3) { setMsg({ ok: false, t: "Escribe una consulta de al menos 3 caracteres." }); return; }
             await accion(async () => setRespuesta(await request("POST", "/ia/preguntar", { pregunta: preg })), "Consulta con memoria respondida.");
           }}>Preguntar con memoria</button>
         </div>

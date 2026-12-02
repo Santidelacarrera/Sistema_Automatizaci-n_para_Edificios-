@@ -8,7 +8,9 @@ export default function Edificios({ lista, activo, onAbrir, error, onCrear, onEd
   const [busy, setBusy] = useState(false);
   const [confirmar, setConfirmar] = useState(null);
   const crear = async (e) => {
-    e.preventDefault(); const form = e.currentTarget; const data = Object.fromEntries(new FormData(form));
+    e.preventDefault();
+    if (busy) return;
+    const form = e.currentTarget; const data = Object.fromEntries(new FormData(form));
     setBusy(true); setMsg(null);
     try { await onCrear({ ...data, cupos_visitas: Number(data.cupos_visitas) }); form.reset(); setMsg({ ok: true, t: "Edificio creado. Ábralo para registrar unidades y residentes." }); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); } finally { setBusy(false); }
@@ -27,9 +29,9 @@ export default function Edificios({ lista, activo, onAbrir, error, onCrear, onEd
         <button className="btn" disabled={busy}>Crear edificio</button>
       </form>}
       {msg && <p role={msg.ok ? "status" : "alert"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
-      {confirmar && <div className="confirmar"><p>Suspender {confirmar.nombre} impedirá el acceso a sus usuarios y lectores.</p>
-        <button className="btn peligro" disabled={busy} onClick={async () => { setBusy(true); try { await onEditar(confirmar.id, { activo: false }); setConfirmar(null); } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); } finally { setBusy(false); } }}>Confirmar suspensión</button>
-        <button className="btn sec" onClick={() => setConfirmar(null)}>Cancelar</button></div>}
+      {confirmar && <div className="confirmar" role="alertdialog" aria-label="Confirmar suspensión" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(null); }}><p>Suspender {confirmar.nombre} impedirá el acceso a sus usuarios y lectores.</p>
+        <button type="button" className="btn peligro" disabled={busy} onClick={async () => { if (busy) return; setBusy(true); try { await onEditar(confirmar.id, { activo: false }); setConfirmar(null); } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); } finally { setBusy(false); } }}>Confirmar suspensión</button>
+        <button type="button" className="btn sec" onClick={() => setConfirmar(null)}>Cancelar</button></div>}
       {!error && lista.length === 0 && <p className="vacio">Cargando edificios…</p>}
       {lista.length > 0 && (
         <table className="tabla">
@@ -40,9 +42,10 @@ export default function Edificios({ lista, activo, onAbrir, error, onCrear, onEd
               <td>{e.activo ? "Activo" : "Suspendido"}</td>
               <td className="der">{e.unidades}</td><td className="der">{e.residentes}</td>
               <td className="der">{clp(e.deuda_total)}</td>
-              <td><button className="mini" onClick={() => onAbrir(e.id)} aria-label={`Abrir ${e.nombre}`}>{e.id === activo ? "Abierto" : "Abrir"}</button>
-                {onEditar && <button className="mini" disabled={busy} onClick={async () => {
+              <td><button type="button" className="mini" onClick={() => onAbrir(e.id)} aria-label={`Abrir ${e.nombre}`}>{e.id === activo ? "Abierto" : "Abrir"}</button>
+                {onEditar && <button type="button" className="mini" disabled={busy} onClick={async () => {
                   if (e.activo) { setConfirmar(e); return; }
+                  if (busy) return;
                   setBusy(true); try { await onEditar(e.id, { activo: true }); } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); } finally { setBusy(false); }
                 }}>{e.activo ? "Suspender" : "Activar"}</button>}</td>
             </tr>))}</tbody>

@@ -41,8 +41,15 @@ def limpiar(texto: str, secretos: list[str]) -> str:
 
 
 def _secretos(cfg) -> list[str]:
-    extra = [cfg.jwt_secret, cfg.mfa_encryption_key, cfg.evolution_apikey, cfg.smtp_password,
-             cfg.anthropic_api_key, cfg.whatsapp_webhook_token, getattr(cfg, "redis_url", "")]
+    extra = [
+        cfg.jwt_secret, cfg.mfa_encryption_key, cfg.evolution_apikey, cfg.smtp_password,
+        cfg.anthropic_api_key, cfg.whatsapp_webhook_token, getattr(cfg, "redis_url", ""),
+        getattr(cfg, "whatsapp_cloud_token", ""), getattr(cfg, "whatsapp_app_secret", ""),
+        getattr(cfg, "whatsapp_verify_token", ""), getattr(cfg, "payment_webhook_secret", ""),
+        getattr(cfg, "transbank_api_key", ""), getattr(cfg, "mercadopago_access_token", ""),
+        getattr(cfg, "khipu_api_key", ""), getattr(cfg, "fcm_server_key", ""),
+        getattr(cfg, "twilio_auth_token", ""),
+    ]
     if cfg.database_url:
         try:
             url = make_url(cfg.database_url)
@@ -89,6 +96,8 @@ def chequear_base(cfg) -> Resultado:
     nombre = "Base de datos"
     if not cfg.database_url:
         return Resultado(nombre, NO_CONFIGURADO, "Se usaría SQLite local (sólo desarrollo). Ejecute el asistente si usa Supabase.")
+    if ":6543/" in cfg.database_url:
+        return Resultado(nombre, FALLO, "Puerto 6543 (transaction pooler de Supabase) rompe Alembic y transacciones. Use puerto 5432 (session pooler).")
     engine = None
     try:
         engine = create_engine(cfg.database_url, connect_args=_args_conexion(cfg.database_url), pool_pre_ping=True)
@@ -231,9 +240,58 @@ def chequear_anthropic(cfg) -> Resultado:
     return Resultado(nombre, FALLO, f"Anthropic respondió HTTP {r.status_code}.")
 
 
+def chequear_cors(cfg) -> Resultado:
+    nombre = "Orígenes CORS (CORS_ORIGINS)"
+    cors = (cfg.cors_origins or "").strip()
+    if cfg.entorno == "produccion":
+        if not cors:
+            return Resultado(nombre, FALLO, "CORS_ORIGINS es obligatorio en producción.")
+        if "localhost" in cors or "127.0.0.1" in cors:
+            return Resultado(nombre, FALLO, "En producción CORS_ORIGINS no debe apuntar a localhost ni 127.0.0.1.")
+    return Resultado(nombre, OK, cors or "(desarrollo)")
+
+
+def chequear_whatsapp_cloud(cfg) -> Resultado:
+    nombre = "WhatsApp Cloud API (Meta)"
+    campos = {
+        "WHATSAPP_CLOUD_TOKEN": getattr(cfg, "whatsapp_cloud_token", ""),
+        "WHATSAPP_PHONE_NUMBER_ID": getattr(cfg, "whatsapp_phone_number_id", ""),
+        "WHATSAPP_APP_SECRET": getattr(cfg, "whatsapp_app_secret", ""),
+        "WHATSAPP_VERIFY_TOKEN": getattr(cfg, "whatsapp_verify_token", ""),
+    }
+    presentes = [k for k, v in campos.items() if v]
+    if not presentes:
+        return Resultado(nombre, NO_CONFIGURADO, "Sin credenciales de Meta Cloud API (opcional si usa Evolution API).")
+    faltan = [k for k, v in campos.items() if not v]
+    if faltan:
+        return Resultado(nombre, FALLO, f"Configuración incompleta; falta(n): {', '.join(faltan)}.")
+    return Resultado(nombre, OK, "credenciales y tokens de webhook presentes")
+
+
+def chequear_pasarela(cfg) -> Resultado:
+    nombre = "Pasarela de pagos"
+    pref = (getattr(cfg, "payment_gateway_default", "sandbox") or "sandbox").strip().lower()
+    if cfg.entorno == "produccion" and pref == "sandbox":
+        return Resultado(nombre, FALLO, "PAYMENT_GATEWAY_DEFAULT no puede ser 'sandbox' en producción.")
+    activos = []
+    if getattr(cfg, "transbank_commerce_code", "") and getattr(cfg, "transbank_api_key", ""):
+        activos.append("transbank")
+    if getattr(cfg, "mercadopago_access_token", ""):
+        activos.append("mercadopago")
+    if getattr(cfg, "khipu_api_key", ""):
+        activos.append("khipu")
+    if not activos:
+        if cfg.entorno == "produccion":
+            return Resultado(nombre, NO_CONFIGURADO, "Sin pasarela real configurada (los pagos en línea quedan deshabilitados).")
+        return Resultado(nombre, OK, "modo sandbox local (sólo desarrollo)")
+    return Resultado(nombre, OK, f"habilitada(s): {', '.join(activos)} (predeterminada: {pref})")
+
+
 def verificar_todo(cfg) -> list[Resultado]:
-    return [chequear_jwt(cfg), chequear_mfa(cfg), chequear_webhook(cfg), chequear_base(cfg), chequear_migraciones(cfg),
-            chequear_redis(cfg), chequear_smtp(cfg), chequear_evolution(cfg), chequear_anthropic(cfg)]
+    return [chequear_jwt(cfg), chequear_mfa(cfg), chequear_cors(cfg), chequear_webhook(cfg),
+            chequear_whatsapp_cloud(cfg), chequear_base(cfg), chequear_migraciones(cfg),
+            chequear_redis(cfg), chequear_smtp(cfg), chequear_evolution(cfg), chequear_anthropic(cfg),
+            chequear_pasarela(cfg)]
 
 
 def codigo_salida(resultados: list[Resultado]) -> int:

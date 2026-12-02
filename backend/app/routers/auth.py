@@ -7,10 +7,10 @@ from sqlalchemy.orm import Session
 
 from ..config import settings, utcnow
 from ..db import get_db
-from ..models import Edificio, IntentoLogin, Residente, Rol
+from ..models import Edificio, Evento, IntentoLogin, Residente, Rol
 from ..operations_models import SegundoFactor
 from ..services import mfa
-from ..schemas import LoginIn
+from ..schemas import LoginIn, RecuperarConfirmarIn, RecuperarSolicitarIn
 from ..security import create_token, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -40,10 +40,17 @@ def _bloqueado(db: Session, clave: str, ip: str, *, max_intentos: int | None = N
     limite = max_intentos if max_intentos is not None else settings.login_max_intentos
     fallos = db.execute(select(func.count(), func.min(IntentoLogin.creado)).where(
         IntentoLogin.clave == clave, IntentoLogin.exitoso.is_(False), IntentoLogin.creado >= desde)).one()
-    fallos_ip = db.scalar(select(func.count()).where(
-        IntentoLogin.ip == ip, IntentoLogin.exitoso.is_(False), IntentoLogin.creado >= desde)) if ip else 0
-    if fallos[0] >= limite or fallos_ip >= settings.login_max_intentos_ip:
-        primero = fallos[1] or utcnow()
+    ip_res = db.execute(select(func.count(), func.min(IntentoLogin.creado)).where(
+        IntentoLogin.ip == ip, IntentoLogin.exitoso.is_(False), IntentoLogin.creado >= desde)).one() if ip else (0, None)
+    bloqueo_cuenta = fallos[0] >= limite
+    bloqueo_ip = ip_res[0] >= settings.login_max_intentos_ip
+    if bloqueo_cuenta or bloqueo_ip:
+        candidatos = []
+        if bloqueo_cuenta and fallos[1] is not None:
+            candidatos.append(fallos[1])
+        if bloqueo_ip and ip_res[1] is not None:
+            candidatos.append(ip_res[1])
+        primero = max(candidatos) if len(candidatos) > 1 else (candidatos[0] if candidatos else utcnow())
         restante = (primero + ventana) - utcnow()
         return max(1, int(restante.total_seconds() // 60) + 1)
     return None
@@ -67,7 +74,13 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     if ok:
         factor = db.scalar(select(SegundoFactor).where(SegundoFactor.residente_id == r.id).with_for_update())
         if factor and factor.activo:
-            ok = mfa.verificar(factor, body.codigo_mfa)
+            if factor.bloqueado_hasta and factor.bloqueado_hasta > utcnow():
+                ok = False
+            else:
+                ok = mfa.verificar(factor, body.codigo_mfa)
+                if ok:
+                    factor.intentos = 0
+                    factor.bloqueado_hasta = None
     db.add(IntentoLogin(clave=clave, ip=ip, exitoso=ok))
     if not ok:
         db.commit()
@@ -85,21 +98,20 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/recuperar/solicitar")
-def solicitar_recuperacion(body: dict, request: Request, db: Session = Depends(get_db)):
+def solicitar_recuperacion(body: RecuperarSolicitarIn, request: Request, db: Session = Depends(get_db)):
     """Emite un token de recuperación de 15 minutos y lo envía al correo registrado sin revelar si existe."""
     import hashlib
     import secrets
     from ..operations_models import TokenRecuperacion
-    edificio_id = str(body.get("edificio_id") or "").strip()
-    correo = str(body.get("email") or "").strip().lower()
-    if not edificio_id or not correo:
-        raise HTTPException(422, "Indique edificio y correo")
+    edificio_id = body.edificio_id
+    correo = body.email
+    ip = _ip(request)
     clave_rec = f"rec_sol:{edificio_id.lower()}|{correo}"[:220]
-    espera = _bloqueado(db, clave_rec, "")
+    espera = _bloqueado(db, clave_rec, ip)
     if espera:
         raise HTTPException(429, f"Demasiadas solicitudes de recuperación. Intente de nuevo en {espera} minuto(s).",
                             headers={"Retry-After": str(espera * 60)})
-    db.add(IntentoLogin(clave=clave_rec, ip="", exitoso=False))
+    db.add(IntentoLogin(clave=clave_rec, ip=ip, exitoso=False))
     r = db.scalar(select(Residente).where(
         Residente.edificio_id == edificio_id,
         func.lower(Residente.email) == correo,
@@ -145,15 +157,13 @@ def solicitar_recuperacion(body: dict, request: Request, db: Session = Depends(g
 
 
 @router.post("/recuperar/confirmar")
-def confirmar_recuperacion(body: dict, request: Request, db: Session = Depends(get_db)):
+def confirmar_recuperacion(body: RecuperarConfirmarIn, request: Request, db: Session = Depends(get_db)):
     """Valida el token de recuperación de un solo uso, actualiza la contraseña y revoca sesiones previas."""
     import hashlib
     from ..operations_models import TokenRecuperacion
     ip = _ip(request)
-    token = str(body.get("token") or "").strip()
-    nueva_password = str(body.get("nueva_password") or "")
-    if not token or len(nueva_password) < 8 or len(nueva_password) > 1024:
-        raise HTTPException(422, "Token válido y contraseña entre 8 y 1024 caracteres son obligatorios")
+    token = body.token
+    nueva_password = body.nueva_password
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     clave_tok = f"rec_conf_tok:{token_hash[:16]}"
     espera = _bloqueado(db, clave_tok, ip)
@@ -184,6 +194,7 @@ def confirmar_recuperacion(body: dict, request: Request, db: Session = Depends(g
         previo.usado = True
     r.password_hash = hash_password(nueva_password)
     r.session_version += 1
+    db.add(Evento(edificio_id=r.edificio_id, tipo="auth.recuperacion_confirmada", payload={"residente_id": r.id}))
     db.execute(delete(IntentoLogin).where(
         IntentoLogin.clave.in_([f"{r.edificio_id.lower()}|{r.email.lower()}", clave_tok])))
     db.commit()

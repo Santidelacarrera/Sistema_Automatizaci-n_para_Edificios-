@@ -283,14 +283,19 @@ def crear_organizacion(body: dict, user: Global, db: Session = Depends(get_db)):
     """Crea una organización SaaS con slug único (24.03)."""
     import re
     from ..operations_models import Organizacion
-    nombre = str(body.get("nombre") or "").strip()
-    slug = str(body.get("slug") or "").strip().lower()
+    raw_nombre, raw_slug = body.get("nombre"), body.get("slug")
+    if not isinstance(raw_nombre, str) or not isinstance(raw_slug, str):
+        raise HTTPException(422, "nombre y slug alfanumérico válido son obligatorios")
+    nombre = raw_nombre.strip()
+    slug = raw_slug.strip().lower()
     if len(nombre) < 2 or not re.fullmatch(r"[a-z0-9-]{2,60}", slug):
         raise HTTPException(422, "nombre y slug alfanumérico válido son obligatorios")
     if db.scalar(select(Organizacion).where(Organizacion.slug == slug)):
         raise HTTPException(409, "Slug de organización ya existe")
     org = Organizacion(nombre=nombre[:160], slug=slug[:60])
     db.add(org)
+    db.flush()
+    auditar(db, user, "__saas__", "saas.organizacion_creada", org.id, slug=org.slug)
     db.commit()
     return {"id": org.id, "nombre": org.nombre, "slug": org.slug, "activo": org.activo}
 
@@ -302,14 +307,22 @@ def agregar_miembro_organizacion(org_id: int, body: dict, user: Global, db: Sess
     org = db.get(Organizacion, org_id)
     if not org:
         raise HTTPException(404, "Organización no existe")
-    email = str(body.get("email") or "").strip().lower()
-    rol = str(body.get("rol") or "gestor").strip().lower()
+    if not org.activo:
+        raise HTTPException(409, "Organización inactiva")
+    raw_email = body.get("email")
+    raw_rol = body.get("rol", "gestor")
+    if not isinstance(raw_email, str) or not isinstance(raw_rol, str):
+        raise HTTPException(422, "Email o rol de organización inválido")
+    email = raw_email.strip().lower()
+    rol = raw_rol.strip().lower()
     if not email_valido(email) or rol not in ("propietario", "gestor", "lectura"):
         raise HTTPException(422, "Email o rol de organización inválido")
     if db.scalar(select(MiembroOrganizacion).where(MiembroOrganizacion.organizacion_id == org.id, MiembroOrganizacion.email == email)):
         raise HTTPException(409, "Miembro ya registrado en la organización")
     m = MiembroOrganizacion(organizacion_id=org.id, email=email[:160], rol=rol)
     db.add(m)
+    db.flush()
+    auditar(db, user, "__saas__", "saas.organizacion_miembro", m.id, organizacion_id=org.id, rol=m.rol)
     db.commit()
     return {"id": m.id, "organizacion_id": m.organizacion_id, "email": m.email, "rol": m.rol}
 
@@ -322,20 +335,33 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
     import secrets
     from ..models import Residente, Rol, Unidad
     from ..security import hash_clave_dispositivo, hash_password
-    ed_id = str(body.get("edificio_id") or "").strip().lower()
-    nombre_ed = str(body.get("nombre") or "").strip()
-    admin_email = str(body.get("admin_email") or "").strip().lower()
-    admin_nombre = str(body.get("admin_nombre") or "Administrador").strip()
+    for req_str in ("edificio_id", "nombre", "admin_email"):
+        if not isinstance(body.get(req_str), str):
+            raise HTTPException(422, "Datos de onboarding incompletos, repetidos o inválidos")
+    ed_id = body["edificio_id"].strip().lower()
+    nombre_ed = body["nombre"].strip()
+    admin_email = body["admin_email"].strip().lower()
+    raw_nombre_adm = body.get("admin_nombre")
+    if raw_nombre_adm is None:
+        admin_nombre = "Administrador"
+    elif isinstance(raw_nombre_adm, str):
+        admin_nombre = raw_nombre_adm.strip() or "Administrador"
+    else:
+        raise HTTPException(422, "Nombre del administrador inválido")
+    if len(admin_nombre) < 2:
+        raise HTTPException(422, "Nombre del administrador inválido")
     pw_entrada = body.get("admin_password")
     generada = False
-    if pw_entrada is not None and str(pw_entrada) != "":
-        admin_pw = str(pw_entrada)
+    if pw_entrada is not None and pw_entrada != "":
+        if not isinstance(pw_entrada, str):
+            raise HTTPException(422, "La contraseña del administrador debe ser texto válido")
+        admin_pw = pw_entrada
         if len(admin_pw) < 8 or len(admin_pw) > 1024:
             raise HTTPException(422, "La contraseña del administrador debe tener al menos 8 caracteres")
     else:
         admin_pw = secrets.token_urlsafe(14)
         generada = True
-    unidades_in = body.get("unidades") or ["101", "102"]
+    unidades_in = body["unidades"] if "unidades" in body else ["101", "102"]
     if not isinstance(unidades_in, list):
         raise HTTPException(422, "unidades debe ser una lista")
     unidades_limpias = [u.strip()[:20] for u in unidades_in if isinstance(u, str) and u.strip()]
@@ -347,7 +373,10 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
         raise HTTPException(422, "Datos de onboarding incompletos, repetidos o inválidos")
     if db.get(Edificio, ed_id):
         raise HTTPException(409, "Edificio ya existe")
-    admin_rut_raw = str(body.get("admin_rut") or "").strip()
+    raw_rut = body.get("admin_rut")
+    if raw_rut is not None and not isinstance(raw_rut, str):
+        raise HTTPException(422, "RUT del administrador inválido")
+    admin_rut_raw = (raw_rut or "").strip()
     if admin_rut_raw:
         if not rut_valido(admin_rut_raw):
             raise HTTPException(422, "RUT del administrador inválido")
@@ -383,7 +412,7 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
     db.flush()
     auditar(db, user, ed.id, "saas.onboarding", ed.id, unidades=len(unidades_limpias))
     db.commit()
-    resp = {"edificio_id": ed.id, "unidades_creadas": len(unidades_in), "admin_email": adm.email}
+    resp = {"edificio_id": ed.id, "unidades_creadas": len(unidades_limpias), "admin_email": adm.email}
     if generada:
         resp["admin_password_generada"] = admin_pw
     return resp

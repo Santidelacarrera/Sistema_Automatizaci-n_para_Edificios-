@@ -3,13 +3,12 @@
 Lo que el código ya resuelve y lo que sólo puede hacer una persona con acceso al servidor, a las cuentas y al hardware.
 
 ## Resuelto en el repositorio
-- `ENTORNO=produccion` por defecto en Docker Compose (API, worker y beat): exige `JWT_SECRET` propio y PostgreSQL, activa HSTS y desactiva `create_all`.
-- `/docs`, `/redoc` y `/openapi.json` no se publican en producción ni pasan por el proxy.
-- Logs de todos los contenedores con rotación (10 MB x 5 archivos): el disco del VPS no se llena.
-- Redis con healthcheck; `api`, `worker` y `beat` esperan a Redis sano; el proxy espera a la API sana.
-- Verificado el 2026-11-05 en local: `docker compose up` completo (api, worker, beat, panel, Redis, Caddy, PostgreSQL local) sano; `/ready` ok; `/docs` y `/openapi.json` dan 404; migraciones 0001 a 0007 (subida, bajada y subida) y la suite completa contra PostgreSQL 16 real (273 pasadas); Playwright 36 pasadas.
-- Integrada la rama `claude/comunidad-y-portal` (Mi Depto real, comunidad, migraciones 0006 y 0007).
-- CI: pruebas con SQLite y PostgreSQL real, migraciones, respaldo/restauración, imágenes Docker, E2E, escáner de secretos.
+- `ENTORNO=produccion` por defecto en Docker Compose (`api`, `worker`, `beat` y `lpr`): exige `JWT_SECRET` propio, `MFA_ENCRYPTION_KEY` (Fernet) y PostgreSQL, activa HSTS y desactiva `create_all`.
+- `/docs`, `/redoc`, `/openapi.json` y `/metrics` no pasan por el proxy público (`Caddyfile`); el proxy enruta `/auth/*`, `/edificios/*`, `/saas/*`, `/api/*`, `/webhooks/*`, `/ws/*`, `/ready`, `/health` y `/lpr/evento` (perfil `lpr`), con límites de cuerpo (`22MB` en cargas/webhooks, `2MB` resto) y cabeceras de seguridad.
+- Contenedores endurecidos (`no-new-privileges:true`, `cap_drop: ALL`, `pids_limit: 200`, usuario no-root en API/panel/Redis) y rotación de logs (10 MB x 5 archivos) para no llenar el disco del VPS.
+- Redis con healthcheck; `api`, `worker`, `beat` y `lpr` esperan dependencias sanas; `api` y `panel` tienen `HEALTHCHECK` en sus Dockerfiles.
+- Migraciones Alembic verificadas hasta `0016_motor_qa_memoria` (cabeza única) y suite de pruebas en SQLite/PostgreSQL, Playwright E2E + axe-core WCAG 2.1 AA, respaldo/restauración (`pg_dump`/`pg_restore`), imágenes Docker y escáner de secretos en CI.
+- Diagnóstico operativo visible en el panel (**Administración → Sistema** / `GET /edificios/{id}/diagnostico`) y pre-chequeo automatizado en `scripts/pre_deploy_check.py --prod`.
 
 ## Pendiente: requiere acción humana
 - [ ] Contratar VPS y dominio; apuntar el DNS; abrir puertos 80 y 443 (docs/PUESTA_EN_MARCHA.md §7).

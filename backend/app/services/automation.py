@@ -86,8 +86,10 @@ def ejecutar(db, edificio_id, hoy=None):
                               payload={"recurso_id": inc.id, "prioridad": inc.prioridad}))
     dias = cfg.contratos_dias if cfg else 30
     for model, campo, prefijo in ((Proveedor, Proveedor.contrato_hasta, "contrato"), (Documento, Documento.vence, "documento")):
-        for obj in db.scalars(select(model).where(model.edificio_id == edificio_id, campo >= hoy,
-                              campo <= hoy + timedelta(days=dias)).limit(500)):
+        q_venc = select(model).where(model.edificio_id == edificio_id, campo >= hoy, campo <= hoy + timedelta(days=dias))
+        if model is Proveedor:
+            q_venc = q_venc.where(Proveedor.activo.is_(True))
+        for obj in db.scalars(q_venc.limit(500)):
             titulo = obj.nombre if model is Proveedor else obj.titulo
             avisar(admins, "Vencimiento próximo", titulo, f"{prefijo}:{obj.id}:vence:{hoy}")
     if cfg and cfg.recordatorios_pago:

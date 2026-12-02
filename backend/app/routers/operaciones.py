@@ -4,7 +4,7 @@ from pathlib import PurePath
 import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -399,6 +399,40 @@ def crear_personal(edificio_id: str, body: dict, user: Admin, db: Session = Depe
     return ficha(t, "id nombre rut cargo turno telefono email activo creado")
 
 
+@router.patch("/personal/{trabajador_id}")
+def actualizar_personal(edificio_id: str, trabajador_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
+    from ..operations_models import TrabajadorEdificio
+    edificio(db, user, edificio_id, True)
+    t = recurso(db, TrabajadorEdificio, edificio_id, trabajador_id)
+    if "nombre" in body and body["nombre"] is not None:
+        nom = str(body["nombre"]).strip()
+        if len(nom) < 2:
+            raise HTTPException(422, "Nombre inválido")
+        t.nombre = nom[:120]
+    if "cargo" in body and body["cargo"] is not None:
+        cargo = str(body["cargo"]).strip()
+        if not cargo:
+            raise HTTPException(422, "Cargo inválido")
+        t.cargo = cargo[:60]
+    if "turno" in body and body["turno"] is not None:
+        t.turno = str(body["turno"]).strip()[:80] or "diurno"
+    if "telefono" in body and body["telefono"] is not None:
+        tel = str(body["telefono"]).strip()
+        if tel and not telefono_valido(tel):
+            raise HTTPException(422, "Teléfono inválido: entre 8 y 15 dígitos")
+        t.telefono = telefono_normalizar(tel)[:20] if tel else ""
+    if "email" in body and body["email"] is not None:
+        em = str(body["email"]).strip()
+        if em and not email_valido(em):
+            raise HTTPException(422, "Correo inválido")
+        t.email = em[:160]
+    if "activo" in body:
+        t.activo = _bool_val(body["activo"], "activo")
+    auditar(db, user, edificio_id, "personal.actualizado", t.id, activo=t.activo)
+    db.commit()
+    return ficha(t, "id nombre rut cargo turno telefono email activo creado")
+
+
 @router.get("/personal/asistencia")
 def listar_asistencia_personal(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     from ..operations_models import AsistenciaPersonal
@@ -710,6 +744,35 @@ def subir_adjunto(edificio_id: str, entidad: str, entidad_id: int, body: dict, u
             "nombre_archivo": adj.nombre_archivo, "mime_type": adj.mime_type, "tamano_bytes": len(raw)}
 
 
+@router.get("/adjuntos/{entidad}/{entidad_id}/{adjunto_id}/descargar")
+def descargar_adjunto(edificio_id: str, entidad: str, entidad_id: int, adjunto_id: int, user: User,
+                      db: Session = Depends(get_db)):
+    import base64
+    from ..operations_models import AdjuntoOperacion
+    edificio(db, user, edificio_id)
+    if entidad not in ("incidencia", "porteria_visita", "porteria_encomienda"):
+        raise HTTPException(422, "Entidad inválida")
+    _verificar_acceso_adjunto(db, edificio_id, entidad, entidad_id, user, escritura=False)
+    adj = recurso(db, AdjuntoOperacion, edificio_id, adjunto_id)
+    if adj.entidad != entidad or adj.entidad_id != entidad_id:
+        raise HTTPException(404, "Adjunto no pertenece a este recurso")
+    try:
+        raw = base64.b64decode(adj.contenido_b64, validate=True)
+    except Exception:
+        raise HTTPException(500, "Contenido de adjunto corrupto") from None
+    mime = adj.mime_type if adj.mime_type in ("image/png", "image/jpeg", "application/pdf") and _magic_valido_mime(adj.mime_type, raw) else "application/octet-stream"
+    nombre = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(adj.nombre_archivo or "adjunto")).strip("._")[:100] or "adjunto"
+    return Response(
+        raw,
+        media_type=mime,
+        headers={
+            "Content-Disposition": f'attachment; filename="{nombre}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.post("/push/suscribir", status_code=201)
 def suscribir_push(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
     from ..operations_models import SuscripcionPush
@@ -858,6 +921,28 @@ def crear_encuesta(edificio_id: str, body: dict, user: Admin, db: Session = Depe
         raise HTTPException(422, "Título (>=3) y pregunta (5 a 400 caracteres) requeridos")
     e = EncuestaComunidad(edificio_id=edificio_id, titulo=titulo[:160], pregunta=pregunta[:400])
     db.add(e)
+    db.commit()
+    return {"id": e.id, "titulo": e.titulo, "pregunta": e.pregunta, "activa": e.activa}
+
+
+@router.patch("/encuestas/{encuesta_id}")
+def actualizar_encuesta(edificio_id: str, encuesta_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
+    from ..operations_models import EncuestaComunidad
+    edificio(db, user, edificio_id, True)
+    e = recurso(db, EncuestaComunidad, edificio_id, encuesta_id)
+    if "titulo" in body and body["titulo"] is not None:
+        tit = str(body["titulo"]).strip()
+        if len(tit) < 3:
+            raise HTTPException(422, "Título demasiado corto")
+        e.titulo = tit[:160]
+    if "pregunta" in body and body["pregunta"] is not None:
+        preg = str(body["pregunta"]).strip()
+        if len(preg) < 5 or len(preg) > 400:
+            raise HTTPException(422, "La pregunta debe tener entre 5 y 400 caracteres")
+        e.pregunta = preg
+    if "activa" in body:
+        e.activa = _bool_val(body["activa"], "activa")
+    auditar(db, user, edificio_id, "encuesta.actualizada", e.id, activa=e.activa)
     db.commit()
     return {"id": e.id, "titulo": e.titulo, "pregunta": e.pregunta, "activa": e.activa}
 

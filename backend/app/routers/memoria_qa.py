@@ -110,6 +110,8 @@ def guardar_memoria_manual(edificio_id: str, body: dict, user: Admin, db: Sessio
             raise HTTPException(422, "unidad_id inválido")
         recurso(db, Unidad, edificio_id, unidad_id)
     clase = str(body.get("tipo") or "episodica").strip().lower()
+    if clase not in ("episodica", "entidad"):
+        raise HTTPException(422, "tipo debe ser 'episodica' o 'entidad'")
     if clase == "entidad":
         etipo = str(body.get("entidad_tipo") or "").strip()
         eclave = str(body.get("entidad_clave") or "").strip()

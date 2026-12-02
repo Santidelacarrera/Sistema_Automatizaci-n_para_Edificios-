@@ -114,6 +114,7 @@ def pagos(edificio_id: str, user: User, db: Session = Depends(get_db)):
 
 @router.post("/edificios/{edificio_id}/pagos/{pago_id}/revertir")
 def revertir(edificio_id: str, pago_id: int, body: ReversaIn, user: Admin, db: Session = Depends(get_db)):
+    from ..operations_models import MovimientoContable, TransaccionPasarela
     edificio(db, user, edificio_id, True)
     bloquear_edificio(db, edificio_id)
     p = db.scalar(select(Pago).where(Pago.id == pago_id, Pago.edificio_id == edificio_id).with_for_update())
@@ -135,10 +136,44 @@ def revertir(edificio_id: str, pago_id: int, body: ReversaIn, user: Admin, db: S
         c.saldo += a.monto
     u.saldo_favor -= p.excedente
     p.revertido = True
+    for mov in db.scalars(select(MovimientoContable).where(
+        MovimientoContable.edificio_id == edificio_id, MovimientoContable.pago_id == p.id,
+    )).all():
+        mov.estado = "anulado"
+    for tx in db.scalars(select(TransaccionPasarela).where(
+        TransaccionPasarela.edificio_id == edificio_id, TransaccionPasarela.pago_id == p.id,
+    )).all():
+        tx.estado = "reembolsada"
     auditar(db, user, edificio_id, "pago.revertido", p.id, motivo=body.motivo)
     db.commit()
     cache_invalidate(f"dash:{edificio_id}")
     return {"id": p.id, "revertido": True}
+
+
+@router.post("/edificios/{edificio_id}/pagos/{pago_id}/conciliar")
+def conciliar_pago_manual(edificio_id: str, pago_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
+    """Asigna manualmente un abono bancario sin match a su unidad y lo aplica a sus cargos pendientes."""
+    from .. import events
+    from ..services.finance import deuda_unidad
+    from ..services.reconciliation import _aplicar
+    edificio(db, user, edificio_id, True)
+    bloquear_edificio(db, edificio_id)
+    p = db.scalar(select(Pago).where(Pago.id == pago_id, Pago.edificio_id == edificio_id).with_for_update())
+    if not p:
+        raise HTTPException(404, "Pago no existe en este edificio")
+    if p.revertido or p.duplicado_de_id or p.conciliado or p.unidad_id is not None:
+        raise HTTPException(409, "El pago ya fue conciliado o no admite asignación")
+    uid = _entero(body.get("unidad_id"), "unidad_id")
+    u = recurso(db, Unidad, edificio_id, uid)
+    p.unidad_id = u.id
+    p.conciliado = True
+    excedente = _aplicar(db, u.id, float(p.monto), p)
+    events.publish(db, edificio_id, "pago.conciliado",
+                   {"unidad_id": u.id, "monto": float(p.monto), "deuda": deuda_unidad(db, u.id)})
+    auditar(db, user, edificio_id, "pago.conciliado_manual", p.id, unidad_id=u.id, monto=float(p.monto))
+    db.commit()
+    cache_invalidate(f"dash:{edificio_id}")
+    return {"id": p.id, "unidad_id": u.id, "conciliado": True, "excedente": excedente}
 
 
 @router.get("/edificios/{edificio_id}/dashboard")
@@ -303,6 +338,8 @@ def actualizar_movimiento_contable(edificio_id: str, movimiento_id: int, body: d
     from ..operations_models import MovimientoContable
     edificio(db, user, edificio_id, True)
     m = recurso(db, MovimientoContable, edificio_id, movimiento_id)
+    if m.estado == "anulado":
+        raise HTTPException(409, "El movimiento contable ya está anulado")
     nuevo_estado = str(body.get("estado") or "")
     if nuevo_estado not in ("aprobado", "pagado", "confirmado", "anulado"):
         raise HTTPException(422, "Estado inválido")
@@ -497,6 +534,38 @@ def crear_convenio(edificio_id: str, body: dict, user: Admin, db: Session = Depe
     return ficha(c, "id unidad_id monto_total pie_inicial cuotas cuotas_pagadas tasa_interes_pct primer_vencimiento estado observaciones creado")
 
 
+@router.patch("/edificios/{edificio_id}/convenios-pago/{convenio_id}")
+def actualizar_convenio(edificio_id: str, convenio_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
+    from ..operations_models import ConvenioPago
+    edificio(db, user, edificio_id, True)
+    bloquear_edificio(db, edificio_id)
+    c = db.scalar(select(ConvenioPago).where(
+        ConvenioPago.id == convenio_id, ConvenioPago.edificio_id == edificio_id,
+    ).with_for_update())
+    if not c:
+        raise HTTPException(404, "Convenio no existe en este edificio")
+    if c.estado == "anulado":
+        raise HTTPException(409, "El convenio está anulado")
+    if body.get("registrar_cuota") is True:
+        if c.estado != "activo":
+            raise HTTPException(409, f"No se pueden registrar cuotas en convenio '{c.estado}'")
+        if c.cuotas_pagadas >= c.cuotas:
+            raise HTTPException(409, "Todas las cuotas ya fueron pagadas")
+        c.cuotas_pagadas += 1
+        if c.cuotas_pagadas >= c.cuotas:
+            c.estado = "cumplido"
+    if "estado" in body and body["estado"] is not None:
+        est = str(body["estado"]).strip().lower()
+        if est not in ("activo", "cumplido", "incumplido", "anulado"):
+            raise HTTPException(422, "Estado de convenio inválido")
+        c.estado = est
+    if "observaciones" in body and body["observaciones"] is not None:
+        c.observaciones = str(body["observaciones"]).strip()[:400]
+    auditar(db, user, edificio_id, "convenio.actualizado", c.id, estado=c.estado, cuotas_pagadas=c.cuotas_pagadas)
+    db.commit()
+    return ficha(c, "id unidad_id monto_total pie_inicial cuotas cuotas_pagadas tasa_interes_pct primer_vencimiento estado observaciones creado")
+
+
 @router.post("/edificios/{edificio_id}/cargos/{cargo_id}/ajustar")
 def ajustar_cargo(edificio_id: str, cargo_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
     """Aplica un descuento o ajuste autorizado sobre el saldo de un cargo y deja registro contable."""
@@ -560,8 +629,9 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
         if monto <= 0:
             raise HTTPException(422, "Indique un monto mayor que cero o tenga cargos pendientes")
         monto_dec = Decimal(str(monto)).quantize(Decimal("0.01"))
-    proveedor = str(body.get("proveedor") or settings.payment_gateway_default).lower()
-    orden = f"ED-{edificio_id[:8].upper()}-{u.numero}-{secrets.token_hex(4).upper()}"[:26]
+    raw_prov = str(body.get("proveedor") or "").strip().lower()
+    proveedor = raw_prov or (payment_gateways.pasarela_disponible()["proveedor"] or settings.payment_gateway_default).lower()
+    orden = f"ED-{edificio_id[:6].upper()}-{u.numero[:6]}-{secrets.token_hex(4).upper()}"[:26]
     tx_info = payment_gateways.crear_transaccion(
         proveedor, orden, f"sess-{user.residente_id}", monto, "CLP", str(body.get("url_retorno") or "")
     )
@@ -572,13 +642,22 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
         url_pago=tx_info["url_pago"], estado="iniciada",
     )
     db.add(tx)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        previa = db.scalar(select(TransaccionPasarela).where(
+            TransaccionPasarela.edificio_id == edificio_id, TransaccionPasarela.idempotencia == idemp))
+        if previa and previa.unidad_id == u.id and (user.rol != Rol.residente or previa.residente_id == user.residente_id):
+            return ficha(previa, "id proveedor orden_compra token_pasarela monto estado url_pago pago_id")
+        raise HTTPException(409, "Clave de idempotencia ya utilizada") from None
     auditar(db, user, edificio_id, "pasarela.iniciada", tx.id, proveedor=proveedor, monto=monto)
     db.commit()
     return ficha(tx, "id proveedor orden_compra token_pasarela monto estado url_pago pago_id")
 
 
-def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx, user: User, resultado_sandbox: str = "autorizada") -> dict:
+def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx, user: User, resultado_sandbox: str = "autorizada",
+                           payment_id: str = "") -> dict:
     from ..services import payment_gateways
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
@@ -590,7 +669,9 @@ def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx, user: User, result
         return ficha(tx, "id proveedor orden_compra token_pasarela monto estado codigo_autorizacion pago_id")
     if tx.estado != "iniciada":
         raise HTTPException(409, f"La transacción ya fue {tx.estado}")
-    payment_gateways.confirmar_y_liquidar(db, tx, resultado_sandbox=resultado_sandbox, actor_id=user.residente_id)
+    payment_gateways.confirmar_y_liquidar(
+        db, tx, resultado_sandbox=resultado_sandbox, actor_id=user.residente_id, payment_id=payment_id,
+    )
     auditar(db, user, edificio_id, f"pasarela.{tx.estado}", tx.id, pago_id=tx.pago_id)
     db.commit()
     cache_invalidate(f"dash:{edificio_id}")
@@ -603,16 +684,27 @@ def confirmar_pago_por_token(edificio_id: str, body: dict, user: User, db: Sessi
     edificio(db, user, edificio_id, True)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
-    token = str(body.get("token") or body.get("token_ws") or body.get("payment_id") or "").strip()
-    if not token:
+    token = str(body.get("token") or body.get("token_ws") or body.get("preference_id") or body.get("payment_id") or "").strip()
+    orden = str(body.get("orden_compra") or body.get("external_reference") or "").strip()
+    pay_id = str(body.get("payment_id") or "").strip()
+    if not token and not orden:
         raise HTTPException(422, "Falta el token de la transacción")
-    tx = db.scalar(select(TransaccionPasarela).where(
-        TransaccionPasarela.edificio_id == edificio_id,
-        TransaccionPasarela.token_pasarela == token,
-    ).with_for_update())
+    tx = None
+    if token:
+        tx = db.scalar(select(TransaccionPasarela).where(
+            TransaccionPasarela.edificio_id == edificio_id,
+            TransaccionPasarela.token_pasarela == token,
+        ).with_for_update())
+    if not tx and orden:
+        tx = db.scalar(select(TransaccionPasarela).where(
+            TransaccionPasarela.edificio_id == edificio_id,
+            TransaccionPasarela.orden_compra == orden,
+        ).with_for_update())
     if not tx:
         raise HTTPException(404, "Transacción no existe")
-    return _confirmar_tx_pasarela(db, edificio_id, tx, user, str(body.get("resultado_sandbox") or "autorizada"))
+    return _confirmar_tx_pasarela(
+        db, edificio_id, tx, user, str(body.get("resultado_sandbox") or "autorizada"), payment_id=pay_id,
+    )
 
 
 @router.post("/edificios/{edificio_id}/pagos/pasarela/{tx_id}/confirmar")
@@ -947,6 +1039,8 @@ def comparar_medidores(edificio_id: str, periodo_a: str, periodo_b: str, user: A
     """Seguimiento y comparación de consumos de agua y electricidad entre dos períodos (22.17, 22.18)."""
     from ..models import LecturaMedidor
     edificio(db, user, edificio_id)
+    periodo_a = _periodo(periodo_a, "periodo_a")
+    periodo_b = _periodo(periodo_b, "periodo_b")
     lecturas = db.scalars(select(LecturaMedidor).where(
         LecturaMedidor.edificio_id == edificio_id,
         LecturaMedidor.periodo.in_([periodo_a, periodo_b]),

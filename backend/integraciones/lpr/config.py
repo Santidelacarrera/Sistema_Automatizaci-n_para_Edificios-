@@ -21,6 +21,9 @@ class Config:
                   if not env.get(v)]
         if faltan:
             raise RuntimeError(f"Faltan variables de entorno: {', '.join(faltan)}")
+        backend_url = env["LPR_BACKEND_URL"].strip().rstrip("/")
+        if not backend_url.startswith(("http://", "https://")):
+            raise ValueError("LPR_BACKEND_URL debe empezar con http:// o https://")
         confianza = float(env.get("LPR_CONFIANZA_MINIMA", "0.85"))
         if not math.isfinite(confianza) or not 0.0 <= confianza <= 1.0:
             raise ValueError("LPR_CONFIANZA_MINIMA debe estar entre 0 y 1")
@@ -28,12 +31,12 @@ class Config:
         if dedup_s < 0:
             raise ValueError("LPR_DEDUP_SEGUNDOS debe ser >= 0")
         return cls(
-            backend_url=env["LPR_BACKEND_URL"].rstrip("/"),
-            edificio_id=env["LPR_EDIFICIO_ID"],
+            backend_url=backend_url,
+            edificio_id=env["LPR_EDIFICIO_ID"].strip(),
             device_key=env["LPR_DEVICE_KEY"],
             token_camara=env["LPR_TOKEN_CAMARA"],
             confianza_minima=confianza,
             dedup_segundos=dedup_s,
-            adaptador=env.get("LPR_ADAPTADOR", "generico"),
-            redis_url=env.get("LPR_REDIS_URL", ""),
+            adaptador=env.get("LPR_ADAPTADOR", "generico").strip().lower(),
+            redis_url=env.get("LPR_REDIS_URL", "").strip(),
         )

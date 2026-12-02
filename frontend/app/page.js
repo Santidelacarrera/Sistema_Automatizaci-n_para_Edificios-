@@ -33,7 +33,9 @@ function Login({ onOk }) {
   const [recToken, setRecToken] = useState("");
   const [nuevaPass, setNuevaPass] = useState("");
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true); setErr(""); setInfo("");
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setErr(""); setInfo("");
     try {
       if (recModo === "solicitar") {
         const res = await solicitarRecuperacion(f.edificio_id.trim(), f.email.trim());
@@ -54,7 +56,7 @@ function Login({ onOk }) {
       }
     }
     catch (x) { setErr(mensajeError(x)); }
-    setBusy(false);
+    finally { setBusy(false); }
   };
   return (
     <main className="entrada">
@@ -87,7 +89,7 @@ function Login({ onOk }) {
         </>)}
         {info && <p role="status" className="aviso ok">{info}</p>}
         {err && <p role="alert" className="aviso err">{err}</p>}
-        <button type="button" className="btn sec" onClick={() => onOk(demoSession())}>Ver con datos de ejemplo</button>
+        <button type="button" className="btn sec" disabled={busy} onClick={() => onOk(demoSession())}>Ver con datos de ejemplo</button>
       </form>
       <section className="landing-publica" aria-label="Información de la plataforma">
         <h2>Plataforma integral de administración y automatización de edificios</h2>
@@ -101,7 +103,7 @@ function Login({ onOk }) {
   );
 }
 
-function Panel({ sess: sesionInicial, onSalir }) {
+function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
   const [edificioId, setEdificioId] = useState(sesionInicial.edificio_id);
   const [edificios, setEdificios] = useState([]);
   const [errEdificios, setErrEdificios] = useState("");
@@ -115,30 +117,10 @@ function Panel({ sess: sesionInicial, onSalir }) {
   const [sel, setSel] = useState(null);
   const [filtro, setFiltro] = useState(null);
   const [err, setErr] = useState("");
-  const [tema, setTema] = useState("claro");
   const [sidebarAbierto, setSidebarAbierto] = useState(true);
   const [busqueda, setBusqueda] = useState("");
   const [resultadosBusq, setResultadosBusq] = useState(null);
   const cargaSeq = useRef(0);
-
-  useEffect(() => {
-    const saved = typeof window !== "undefined" ? window.localStorage.getItem("fachada_tema") : null;
-    if (saved === "oscuro") setTema("oscuro");
-  }, []);
-
-  useEffect(() => {
-    if (typeof document !== "undefined") {
-      document.documentElement.setAttribute("data-theme", tema === "oscuro" ? "dark" : "light");
-    }
-  }, [tema]);
-
-  const alternarTema = () => {
-    setTema((t) => {
-      const siguiente = t === "oscuro" ? "claro" : "oscuro";
-      if (typeof window !== "undefined") window.localStorage.setItem("fachada_tema", siguiente);
-      return siguiente;
-    });
-  };
 
   useEffect(() => {
     const q = busqueda.trim();
@@ -210,7 +192,20 @@ function Panel({ sess: sesionInicial, onSalir }) {
 
   const abrirEdificio = (id) => { setEdificioId(id); setVista("fachada"); };
 
-  if (!data) return <main className="cargando">{err || "Abriendo el edificio…"}</main>;
+  if (!data) {
+    if (!err) return <main className="cargando" role="status">Abriendo el edificio…</main>;
+    return (
+      <main className="cargando">
+        <div className="cargando-err">
+          <p role="alert" className="aviso err">{err}</p>
+          <div className="acciones">
+            <button type="button" className="btn" onClick={cargar}>Reintentar</button>
+            <button type="button" className="btn sec" onClick={onSalir}>Salir</button>
+          </div>
+        </div>
+      </main>
+    );
+  }
   const u = data.unidades.find((x) => x.id === sel);
   const n = (p) => data.unidades.filter(p).length;
   const resumen = [
@@ -223,7 +218,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
     <div className="shell">
       <header className="cab">
         <div className="cab-izq">
-          <button type="button" className="btn-icono" aria-label="Alternar barra lateral" onClick={() => setSidebarAbierto((v) => !v)}>☰</button>
+          <button type="button" className="btn-icono" aria-label="Alternar barra lateral" aria-expanded={sidebarAbierto} onClick={() => setSidebarAbierto((v) => !v)}>☰</button>
           <div className="marca"><b>Fachada</b><span>{data.edificio.nombre}{sess.demo ? " · ejemplo" : ""}</span></div>
         </div>
         {ES_SUPERADMIN(sesionInicial) && (
@@ -232,11 +227,11 @@ function Panel({ sess: sesionInicial, onSalir }) {
               {(edificios.length ? edificios : [{ id: edificioId, nombre: data.edificio.nombre }]).map((e) => <option key={e.id} value={e.id}>{e.nombre}</option>)}
             </select>
           </label>)}
-        <div className="busqueda-global">
+        <div className="busqueda-global" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setResultadosBusq(null); }}>
           <input type="search" aria-label="Búsqueda global" placeholder="Buscar depto, residente, documento…"
             value={busqueda} onChange={(e) => setBusqueda(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setResultadosBusq(null); }} />
           {resultadosBusq && (
-            <div className="busqueda-resultados">
+            <div className="busqueda-resultados" role="region" aria-label="Resultados de búsqueda">
               {resultadosBusq.unidades?.map((uItem) => (
                 <button key={`u-${uItem.id}`} type="button" onClick={() => { setSel(uItem.id); setVista("fachada"); setBusqueda(""); setResultadosBusq(null); }}>
                   Depto {uItem.numero}{uItem.torre ? ` · Torre ${uItem.torre}` : ""}
@@ -272,7 +267,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
           <button type="button" className="btn-tema" title="Cambiar tema claro u oscuro" onClick={alternarTema}>
             {tema === "oscuro" ? "Modo claro" : "Modo oscuro"}
           </button>
-          <button className="salir" onClick={onSalir}>Salir</button>
+          <button type="button" className="salir" onClick={onSalir}>Salir</button>
         </div>
       </header>
       {err && <p role="alert" className="banda">{err}</p>}
@@ -280,7 +275,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
         <nav aria-label="Secciones" className={sidebarAbierto ? "sidebar" : "sidebar colapsada"}>
           {[...(ES_SUPERADMIN(sesionInicial) ? [["edificios", "Edificios"], ["comercial", "Administración SaaS"], ...VISTAS] : VISTAS),
             ...(!sess.demo ? [["operaciones", "Gestión comunitaria"]] : [])].filter(([k]) => !SOLO_ADMIN.includes(k) || PUEDE_ADMIN(sess)).map(([k, t]) => (
-            <button key={k} className={vista === k ? "tab on" : "tab"} aria-current={vista === k ? "page" : undefined} onClick={() => setVista(k)}>
+            <button key={k} type="button" className={vista === k ? "tab on" : "tab"} aria-current={vista === k ? "page" : undefined} onClick={() => setVista(k)}>
               {t}{k === "cobranza" && cob.morosos.length > 0 ? <sup>{cob.morosos.length}</sup> : null}
             </button>))}
         </nav>
@@ -289,7 +284,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
           <section className="centro">
             <div className="resumen">
               {resumen.map(([k, t]) => (
-                <button key={k} className={`chip ${filtro === k ? "on" : ""}`} onClick={() => setFiltro(filtro === k ? null : k)}>
+                <button key={k} type="button" className={`chip ${filtro === k ? "on" : ""}`} aria-pressed={filtro === k} onClick={() => setFiltro(filtro === k ? null : k)}>
                   <i className={`ventana-mini ${k}`} />{t}</button>))}
             </div>
             <Fachada data={data} filtro={filtro} seleccionada={sel} onSelect={setSel} />
@@ -317,10 +312,27 @@ function Panel({ sess: sesionInicial, onSalir }) {
 
 export default function Page() {
   const [sess, setSess] = useState(undefined);
-  useEffect(() => { setSess(session.get()); }, []);
+  const [tema, setTema] = useState("claro");
+  useEffect(() => {
+    setSess(session.get());
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem("fachada_tema") : null;
+    if (saved === "oscuro") setTema("oscuro");
+  }, []);
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("data-theme", tema === "oscuro" ? "dark" : "light");
+    }
+  }, [tema]);
+  const alternarTema = () => {
+    setTema((t) => {
+      const siguiente = t === "oscuro" ? "claro" : "oscuro";
+      if (typeof window !== "undefined") window.localStorage.setItem("fachada_tema", siguiente);
+      return siguiente;
+    });
+  };
   const entrar = (s) => { session.set(s); setSess(s); };
   const salir = async () => { try { await cerrarSesion(sess); } catch { /* Sesión local siempre se cierra; el servidor puede estar desconectado. */ } finally { session.clear(); setSess(null); } };
   if (sess === undefined) return null;
-  if (sess && !sess.demo && sess.rol === "residente") return <MiDepto api={client(sess)} nombre={sess.nombre} onSalir={salir} />;
-  return sess ? <Panel sess={sess} onSalir={salir} /> : <Login onOk={entrar} />;
+  if (sess && !sess.demo && sess.rol === "residente") return <MiDepto api={client(sess)} nombre={sess.nombre} onSalir={salir} tema={tema} alternarTema={alternarTema} />;
+  return sess ? <Panel sess={sess} onSalir={salir} tema={tema} alternarTema={alternarTema} /> : <Login onOk={entrar} />;
 }
