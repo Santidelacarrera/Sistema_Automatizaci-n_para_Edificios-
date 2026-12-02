@@ -113,12 +113,15 @@ def buscar_memorias_episodicas(
     tokens: list[str],
     unidad_id_restringida: int | None = None,
     limite: int = 5,
+    solo_publico: bool = False,
 ) -> list[MemoriaEpisodica]:
     q = select(MemoriaEpisodica).where(
         MemoriaEpisodica.edificio_id == edificio_id,
         MemoriaEpisodica.vigente.is_(True),
     )
-    if unidad_id_restringida is not None:
+    if solo_publico:
+        q = q.where(MemoriaEpisodica.unidad_id.is_(None))
+    elif unidad_id_restringida is not None:
         q = q.where((MemoriaEpisodica.unidad_id == unidad_id_restringida) | (MemoriaEpisodica.unidad_id.is_(None)))
     candidatos = db.scalars(q.order_by(MemoriaEpisodica.id.desc()).limit(100)).all()
     if not tokens:
@@ -188,9 +191,12 @@ def buscar_memorias_entidad(
     tokens: list[str],
     unidad_id_restringida: int | None = None,
     limite: int = 5,
+    solo_publico: bool = False,
 ) -> list[MemoriaEntidad]:
     q = select(MemoriaEntidad).where(MemoriaEntidad.edificio_id == edificio_id)
-    if unidad_id_restringida is not None:
+    if solo_publico:
+        q = q.where(MemoriaEntidad.unidad_id.is_(None))
+    elif unidad_id_restringida is not None:
         q = q.where((MemoriaEntidad.unidad_id == unidad_id_restringida) | (MemoriaEntidad.unidad_id.is_(None)))
     rows = db.scalars(q.order_by(MemoriaEntidad.id.desc()).limit(120)).all()
     if not tokens:

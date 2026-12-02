@@ -14,6 +14,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
   const [stickers, setStickers] = useState(null);     // null = cargando o sin permiso
   const [destino, setDestino] = useState({});         // uid -> unidad elegida para reasignar
   const [vincular, setVincular] = useState({});       // vehiculo id -> sticker elegido
+  const [historial, setHistorial] = useState(null);
   const cupo = u.estacionamientos - u.vehiculos.length;
 
   const cargarStickers = async () => {
@@ -21,7 +22,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
     try { setStickers((await api.tags()).filter((t) => t.unidad_id === u.id)); }
     catch (e) { setMsg({ ok: false, t: e.message }); }
   };
-  useEffect(() => { cargarStickers(); }, [u.id, esAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setHistorial(null); cargarStickers(); }, [u.id, esAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fn, ok) => {
     setBusy(true); setMsg(null);
@@ -45,9 +46,11 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
           <>
             <p className="monto mal">{clp(u.deuda)}</p>
             <p className="nota">{u.vencida > 0 ? `${clp(u.vencida)} vencido.` : "Aún no vence."}</p>
-            <button disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), "Recordatorio enviado")}>
-              Enviar recordatorio de pago
-            </button>
+            {esAdmin && (
+              <button disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), "Recordatorio enviado")}>
+                Enviar recordatorio de pago
+              </button>
+            )}
           </>
         ) : <p className="monto bien">Al día</p>}
       </section>
@@ -81,7 +84,9 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
                       Quitar sticker
                     </button>
                   )}
-                  <button className="mini" disabled={busy} onClick={() => run(() => api.delVehiculo(v.id), "Vehículo dado de baja")}>Dar de baja</button>
+                  {esAdmin && (
+                    <button className="mini" disabled={busy} onClick={() => run(() => api.delVehiculo(v.id), "Vehículo dado de baja")}>Dar de baja</button>
+                  )}
                 </div>
                 {esAdmin && !tag && libres.length > 0 && (
                   <form className="form-fila" onSubmit={(e) => { e.preventDefault(); const t = libres.find((x) => String(x.id) === vincular[v.id]); if (!t) return; run(() => api.vincularTag(t.id, v.id), `Sticker asociado a ${v.patente}`); }}>
@@ -98,7 +103,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
             );
           })}
         </ul>
-        {cupo > 0 && (
+        {esAdmin && cupo > 0 && (
           <form className="form" onSubmit={(e) => { e.preventDefault(); run(async () => { await api.addVehiculo({ unidad_id: u.id, patente: pat, descripcion: desc }); setPat(""); setDesc(""); }, "Vehículo registrado"); }}>
             <label>Patente<input value={pat} onChange={(e) => setPat(e.target.value.toUpperCase())} placeholder="BBCD12" maxLength={8} required autoComplete="off" /></label>
             <label>Vehículo<input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Mazda 3 gris" maxLength={80} /></label>
@@ -106,6 +111,38 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
           </form>
         )}
       </section>
+
+      {esAdmin && api.operar && (
+        <section>
+          <details>
+            <summary>Historial del departamento</summary>
+            <div style={{ marginTop: 8 }}>
+              <button type="button" className="mini" disabled={busy} onClick={async () => {
+                setBusy(true); setMsg(null);
+                try { setHistorial(await api.operar("GET", `/unidades/${u.id}/historial`)); }
+                catch (e) { setMsg({ ok: false, t: e.message }); }
+                finally { setBusy(false); }
+              }}>
+                {historial ? "Actualizar historial" : "Cargar historial"}
+              </button>
+              {historial && (
+                <div style={{ marginTop: 8 }}>
+                  <p className="nota">
+                    {historial.cargos.length} cargo(s) · {historial.pagos.length} pago(s) · {historial.incidencias.length} incidencia(s) · {historial.reservas.length} reserva(s) · {historial.visitas.length} visita(s) · {historial.encomiendas.length} encomienda(s)
+                  </p>
+                  {historial.pagos.slice(0, 5).length > 0 && (
+                    <ul className="lista">
+                      {historial.pagos.slice(0, 5).map((p) => (
+                        <li key={p.id}>{p.fecha} · {clp(p.monto)} · {p.revertido ? "Revertido" : p.conciliado ? "Conciliado" : "Pendiente"}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </details>
+        </section>
+      )}
 
       {esAdmin && (
         <section aria-labelledby="stickers-u">

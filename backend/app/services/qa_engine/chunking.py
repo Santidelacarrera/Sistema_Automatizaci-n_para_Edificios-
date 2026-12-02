@@ -91,5 +91,5 @@ def chunkear_documento(texto: str, titulo: str = "", max_chars: int = 750, overl
                 orden += 1
             if fin >= len(contenido):
                 break
-            inicio = max(0, fin - overlap_chars)
+            inicio = max(inicio + 1, fin - overlap_chars)
     return chunks

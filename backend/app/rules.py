@@ -7,6 +7,7 @@ Tipos de regla (params en JSON):
   anticipacion       {"min_horas": 24, "max_dias": 30}
   multa_cancelacion  {"horas": 24, "monto": 15000}    no bloquea, sólo informa multa
 """
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, time
@@ -105,7 +106,7 @@ def _entero(v, lo: int, hi: int) -> bool:
 
 
 def _numero(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def validar_params(tipo: str, p: dict) -> list[str]:

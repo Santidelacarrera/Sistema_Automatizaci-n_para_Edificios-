@@ -7,7 +7,7 @@ import Icono from "./Icono";
 const CAT = { aviso: "Aviso", mantencion: "Mantención", asamblea: "Asamblea", urgente: "Urgente" };
 const TRANSPORTISTAS = ["Chilexpress", "Mercado Libre", "Correos de Chile", "Starken", "Blue Express"];
 
-export function Encomiendas({ api, data }) {
+export function Encomiendas({ api, data, onChange }) {
   const [lista, recargar, err] = useLista(() => api.encomiendas(), [api.encomiendas]);
   const [f, setF] = useState({ unidad_id: "", transportista: "", descripcion: "" });
   const [msg, setMsg] = useState(null);
@@ -19,13 +19,13 @@ export function Encomiendas({ api, data }) {
     try {
       await api.recibirEncomienda({ ...f, unidad_id: Number(f.unidad_id) });
       setF({ unidad_id: "", transportista: "", descripcion: "" });
-      setMsg({ ok: true, t: "Encomienda registrada. El residente recibe el aviso." }); await recargar();
+      setMsg({ ok: true, t: "Encomienda registrada. El residente recibe el aviso." }); await recargar(); onChange?.();
     } catch (x) { setMsg({ ok: false, t: x.message }); }
   };
   const entregar = async () => {
     try {
       await api.entregarEncomienda(entregando, quien.trim());
-      setMsg({ ok: true, t: "Entrega registrada con fecha y hora." }); setEntregando(null); setQuien(""); await recargar();
+      setMsg({ ok: true, t: "Entrega registrada con fecha y hora." }); setEntregando(null); setQuien(""); await recargar(); onChange?.();
     } catch (x) { setMsg({ ok: false, t: x.message }); }
   };
   const pendientes = (lista || []).filter((x) => x.estado === "pendiente").length;
@@ -164,12 +164,35 @@ export function AvisosPago({ api, onChange }) {
 export function Espacios({ api }) {
   const [lista, recargar, err] = useLista(() => api.espacios(), [api.espacios]);
   const [edit, setEdit] = useState(null);
+  const [bloqueoEsp, setBloqueoEsp] = useState(null);
+  const [bloqueos, setBloqueos] = useState([]);
+  const [nb, setNb] = useState({ desde: "", hasta: "", motivo: "" });
   const [msg, setMsg] = useState(null);
   const guardar = async (e) => {
     e.preventDefault();
     try {
-      await api.editarEspacio(edit.id, { tarifa: Number(edit.tarifa), aforo: Number(edit.aforo) });
-      setMsg({ ok: true, t: `${edit.nombre}: tarifa y aforo guardados.` }); setEdit(null); await recargar();
+      await api.editarEspacio(edit.id, { tarifa: Number(edit.tarifa), garantia: Number(edit.garantia || 0), aforo: Number(edit.aforo) });
+      setMsg({ ok: true, t: `${edit.nombre}: garantía, tarifa y aforo guardados.` }); setEdit(null); await recargar();
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+  };
+  const abrirBloqueos = async (e) => {
+    setBloqueoEsp(e); setMsg(null);
+    try { setBloqueos(await api.operar("GET", `/espacios-comunes/${e.id}/bloqueos`)); } catch (x) { setMsg({ ok: false, t: x.message }); }
+  };
+  const crearBloqueo = async (ev) => {
+    ev.preventDefault(); if (!bloqueoEsp) return;
+    try {
+      await api.operar("POST", `/espacios-comunes/${bloqueoEsp.id}/bloqueos`, nb);
+      setNb({ desde: "", hasta: "", motivo: "" });
+      setMsg({ ok: true, t: "Bloqueo por mantención registrado." });
+      setBloqueos(await api.operar("GET", `/espacios-comunes/${bloqueoEsp.id}/bloqueos`));
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+  };
+  const eliminarBloqueo = async (id) => {
+    try {
+      await api.operar("DELETE", `/espacios-comunes/bloqueos/${id}`);
+      setBloqueos((b) => b.filter((x) => x.id !== id));
+      setMsg({ ok: true, t: "Bloqueo eliminado." });
     } catch (x) { setMsg({ ok: false, t: x.message }); }
   };
   return (
@@ -178,21 +201,128 @@ export function Espacios({ api }) {
       <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
       {!lista ? <Cargando filas={2} /> : lista.length === 0 ? <p className="vacio">No hay espacios comunes configurados.</p> : (
         <table className="tabla">
-          <thead><tr><th>Espacio</th><th className="der">Tarifa de uso</th><th className="der">Aforo</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
+          <thead><tr><th>Espacio</th><th className="der">Tarifa de uso</th><th className="der">Garantía</th><th className="der">Aforo</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
           <tbody>{lista.map((e) => (
             <tr key={e.id}><td>{e.nombre}</td><td className="der">{e.tarifa ? clp(e.tarifa) : "Sin costo"}</td>
+              <td className="der">{e.garantia ? clp(e.garantia) : "Sin garantía"}</td>
               <td className="der">{e.aforo ? `${e.aforo} personas` : "Sin límite"}</td>
-              <td className="acc"><button className="mini" onClick={() => { setEdit({ ...e }); setMsg(null); }}>Editar</button></td></tr>))}</tbody>
+              <td className="acc"><button className="mini" onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
+                {api.operar && <button type="button" className="mini" onClick={() => abrirBloqueos(e)}>Bloqueos</button>}</td></tr>))}</tbody>
         </table>)}
       {edit && (
         <form className="fila-form" onSubmit={guardar}>
           <b className="fila-titulo">{edit.nombre}</b>
           <label>Tarifa de uso (CLP)<input type="number" min="0" step="500" value={edit.tarifa} onChange={(e) => setEdit({ ...edit, tarifa: e.target.value })} required /></label>
+          <label>Garantía (CLP)<input type="number" min="0" step="500" value={edit.garantia ?? 0} onChange={(e) => setEdit({ ...edit, garantia: e.target.value })} required /></label>
           <label>Aforo (0 = sin límite)<input type="number" min="0" max="1000" value={edit.aforo} onChange={(e) => setEdit({ ...edit, aforo: e.target.value })} required /></label>
           <button className="btn">Guardar</button>
           <button type="button" className="btn sec" onClick={() => setEdit(null)}>Cancelar</button>
         </form>)}
+      {bloqueoEsp && (
+        <div className="gestion-card" style={{ marginTop: "0.75rem" }}>
+          <h4>Bloqueos de mantención: {bloqueoEsp.nombre}</h4>
+          <form className="fila-form" onSubmit={crearBloqueo}>
+            <label>Inicio bloqueo<input type="datetime-local" value={nb.desde} onChange={(e) => setNb({ ...nb, desde: e.target.value })} required /></label>
+            <label>Fin bloqueo<input type="datetime-local" value={nb.hasta} min={nb.desde} onChange={(e) => setNb({ ...nb, hasta: e.target.value })} required /></label>
+            <label className="ancho">Motivo bloqueo<input value={nb.motivo} onChange={(e) => setNb({ ...nb, motivo: e.target.value })} maxLength={180} required /></label>
+            <button className="btn">Bloquear horario</button>
+            <button type="button" className="btn sec" onClick={() => setBloqueoEsp(null)}>Cerrar bloqueos</button>
+          </form>
+          {bloqueos.length === 0 ? <p className="vacio">Sin bloqueos programados.</p> : (
+            <ul className="items compacta">
+              {bloqueos.map((b) => <li key={b.id}>{fh(b.desde)} — {fh(b.hasta)} · {b.motivo} <button type="button" className="mini" onClick={() => eliminarBloqueo(b.id)}>Eliminar bloqueo</button></li>)}
+            </ul>
+          )}
+        </div>)}
       <p className="nota">La tarifa se carga sola al gasto común de quien reserva. El horario permitido se define en Administración, en Reglas.</p>
+    </section>
+  );
+}
+
+export function LibroPorteria({ api, data }) {
+  const [lista, recargar, err] = useLista(() => api.operar("GET", "/porteria/ingresos?limit=50"), [api.operar]);
+  const [filtroTipo, setFiltroTipo] = useState("");
+  const vacio = { tipo: "delivery", nombre: "", empresa: "", rut: "", unidad_id: "", motivo: "" };
+  const [f, setF] = useState(vacio);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const registrar = async (e) => {
+    e.preventDefault(); if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", "/porteria/ingresos", {
+        ...f, unidad_id: f.unidad_id ? Number(f.unidad_id) : null,
+      });
+      setF(vacio); setMsg({ ok: true, t: "Ingreso registrado en el libro de portería." });
+      await recargar();
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  const marcarSalida = async (id) => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", `/porteria/ingresos/${id}/salida`, {});
+      setMsg({ ok: true, t: "Salida registrada." }); await recargar();
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  const numDepto = (uid) => data.unidades.find((u) => u.id === uid)?.numero || "Áreas comunes";
+  const visibles = (lista || []).filter((r) => !filtroTipo || r.tipo === filtroTipo);
+
+  return (
+    <section aria-labelledby="h-port">
+      <h3 id="h-port">Libro de portería (proveedores, trabajadores y delivery)</h3>
+      <form className="fila-form" onSubmit={registrar}>
+        <label>Tipo de ingreso
+          <select value={f.tipo} onChange={(e) => setF({ ...f, tipo: e.target.value })}>
+            <option value="delivery">Delivery / Reparto</option>
+            <option value="proveedor">Proveedor técnico</option>
+            <option value="trabajador">Trabajador / Contratista</option>
+          </select>
+        </label>
+        <label>Nombre completo<input value={f.nombre} onChange={(e) => setF({ ...f, nombre: e.target.value })} minLength={2} maxLength={120} required /></label>
+        <label>Empresa / reparto<input value={f.empresa} onChange={(e) => setF({ ...f, empresa: e.target.value })} maxLength={120} /></label>
+        <label>RUT (opcional)<input value={f.rut} onChange={(e) => setF({ ...f, rut: e.target.value })} maxLength={20} /></label>
+        <label>Departamento destino (opcional)
+          <select value={f.unidad_id} onChange={(e) => setF({ ...f, unidad_id: e.target.value })}>
+            <option value="">Áreas comunes / Administración</option>
+            {data.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
+          </select>
+        </label>
+        <label className="ancho">Motivo de visita<input value={f.motivo} onChange={(e) => setF({ ...f, motivo: e.target.value })} maxLength={200} /></label>
+        <button className="btn" disabled={busy}>Registrar ingreso</button>
+      </form>
+      <div className="fila-form" style={{ marginTop: "0.5rem" }}>
+        <label>Filtrar por tipo
+          <select aria-label="Filtrar ingresos por tipo" value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value)}>
+            <option value="">Todos</option>
+            <option value="delivery">Delivery</option>
+            <option value="proveedor">Proveedor</option>
+            <option value="trabajador">Trabajador</option>
+          </select>
+        </label>
+      </div>
+      <Estado msg={msg} />{err && <Estado msg={{ ok: false, t: err }} />}
+      {!lista ? <Cargando /> : visibles.length === 0 ? (
+        <p className="vacio">No hay ingresos de portería registrados todavía.</p>
+      ) : (
+        <table className="tabla">
+          <thead><tr><th>Tipo</th><th>Persona / Empresa</th><th>Destino</th><th>Entrada</th><th>Salida</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
+          <tbody>{visibles.map((r) => (
+            <tr key={r.id} className={r.salida ? "hecho" : ""}>
+              <td>{r.tipo}</td>
+              <td><b>{r.nombre}</b>{r.empresa ? <small>{r.empresa}</small> : null}</td>
+              <td className="num">{r.unidad_id ? numDepto(r.unidad_id) : "Común"}</td>
+              <td>{fh(r.entrada)}</td>
+              <td>{r.salida ? fh(r.salida) : "En edificio"}</td>
+              <td className="acc">{!r.salida && <button className="mini" disabled={busy} onClick={() => marcarSalida(r.id)}>Marcar salida</button>}</td>
+            </tr>))}</tbody>
+        </table>
+      )}
     </section>
   );
 }
@@ -201,8 +331,9 @@ export default function Comunidad({ api, data, esAdmin, onChange }) {
   return (
     <div className="seccion-vista">
       <header className="vista-cab"><h2>Conserjería</h2>
-        <p>{esAdmin ? "Paquetes de recepción, avisos oficiales, transferencias que informan los residentes y espacios comunes." : "Registro y entrega de paquetes."}</p></header>
-      <Encomiendas api={api} data={data} />
+        <p>{esAdmin ? "Paquetes de recepción, libro de portería, avisos oficiales, transferencias que informan los residentes y espacios comunes." : "Registro y entrega de paquetes y control de portería."}</p></header>
+      <Encomiendas api={api} data={data} onChange={onChange} />
+      {api.operar && <LibroPorteria api={api} data={data} />}
       {esAdmin && <Comunicados api={api} />}
       {esAdmin && <AvisosPago api={api} onChange={onChange} />}
       {esAdmin && <Espacios api={api} />}

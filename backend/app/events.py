@@ -5,6 +5,7 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 from .models import Evento
+from .services.realtime import realtime_manager
 
 _handlers: dict[str, list[Callable]] = defaultdict(list)
 
@@ -21,3 +22,4 @@ def publish(db: Session, edificio_id: str, tipo: str, payload: dict) -> None:
     db.flush()
     for h in _handlers.get(tipo, []):
         h(db, edificio_id, payload)
+    realtime_manager.emitir_desde_sync(edificio_id, {"tipo": tipo, "edificio_id": edificio_id, "payload": payload})

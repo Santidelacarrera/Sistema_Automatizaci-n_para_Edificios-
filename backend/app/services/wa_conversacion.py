@@ -121,21 +121,28 @@ def _avanzar(db: Session, r: Residente, telefono: str, previos: dict, texto: str
         _guardar(db, telefono, "pidiendo", datos)
         return [Respuesta(problema)]
     ed = db.get(Edificio, r.edificio_id)
+    if not ed or not ed.activo:
+        _olvidar(db, telefono)
+        return [Respuesta("El servicio de este edificio no está activo en este momento.")]
     _guardar(db, telefono, "confirmando", datos)
     return [Respuesta(_resumen(db, ed, datos))]
 
 
 def _confirmar(db: Session, r: Residente, telefono: str, datos: dict) -> list[Respuesta]:
     ed = db.get(Edificio, r.edificio_id)
+    if not ed or not ed.activo:
+        _olvidar(db, telefono)
+        return [Respuesta("El servicio de este edificio no está activo en este momento.")]
     desde, hasta = wa_parser.a_horario(datos)
+    nombre_visita = str(datos["nombre"])[:120]
     try:
-        v = access.reservar_visita(db, ed, r.unidad_id, datos["nombre"], desde, hasta, datos.get("patente", ""),
+        v = access.reservar_visita(db, ed, r.unidad_id, nombre_visita, desde, hasta, datos.get("patente", ""),
                                    bool(datos.get("usa_estacionamiento")))
     except access.AccesoError as e:
         _olvidar(db, telefono)
         return [Respuesta(f"No pude reservar: {e}. Escríbeme de nuevo si quieres probar otro horario.")]
     _olvidar(db, telefono)
-    leyenda = (f"Listo ✅ Visita de {datos['nombre']}: {wa_parser.describir_dia(desde)}. "
+    leyenda = (f"Listo ✅ Visita de {nombre_visita}: {wa_parser.describir_dia(desde)}. "
                "Reenvíale este QR; sirve sólo en ese horario." +
                (" Si viene en auto, la cámara también reconoce su patente." if datos.get("patente") else ""))
     return [Respuesta(leyenda, _qr_png(v.codigo_qr))]

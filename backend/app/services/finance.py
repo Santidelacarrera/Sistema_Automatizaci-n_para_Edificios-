@@ -98,6 +98,8 @@ CATEGORIAS = ("cuota_base", "agua", "fondo_reserva", "intereses_multas", "otros"
 def categoria_cargo(concepto: str, categoria: str = "") -> str:
     """Agrupa un cargo para el desglose. Manda la categoría guardada; sólo los cargos anteriores a ella
     (sin categoría) se deducen del nombre del concepto."""
+    if categoria == "multa":
+        return "intereses_multas"
     if categoria in CATEGORIAS:
         return categoria
     c = concepto.lower()
@@ -140,7 +142,8 @@ def aplicar_intereses(db: Session, edificio_id: str, periodo: str, tasa_mensual_
     filas = db.execute(
         select(Cargo.unidad_id, func.sum(Cargo.saldo)).where(
             Cargo.edificio_id == edificio_id, Cargo.saldo > 0, Cargo.vencimiento < hoy,
-            ~Cargo.concepto.like(f"{PREFIJO_INTERES}%"), ~Cargo.concepto.like("Multa%"))
+            ~Cargo.concepto.like(f"{PREFIJO_INTERES}%"), ~Cargo.concepto.like("Multa%"),
+            ~Cargo.categoria.in_(("intereses_multas", "multa")))
         .group_by(Cargo.unidad_id)).all()
     generados, omitidos, total = 0, 0, 0.0
     for uid, capital in filas:

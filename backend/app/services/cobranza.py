@@ -23,7 +23,8 @@ def morosos(db: Session, edificio_id: str) -> list[dict]:
 
 
 def texto_recordatorio(nombre: str, numero: str, deuda: float, codigo: str, extra: str = "") -> str:
-    t = (f"Hola {nombre.split()[0]}, el depto {numero} registra un saldo de ${deuda:,.0f} en gastos comunes. "
+    saludo = (nombre.split() or ["residente"])[0]
+    t = (f"Hola {saludo}, el depto {numero} registra un saldo de ${deuda:,.0f} en gastos comunes. "
          f"Para pagar por transferencia indique el código {codigo}.")
     return f"{t} {extra}".strip()
 

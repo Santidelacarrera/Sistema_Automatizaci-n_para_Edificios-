@@ -29,7 +29,13 @@ export default function Cobranza({ cob, api, onChange }) {
   const [filtroDepto, setFiltroDepto] = useState("");
   const filtrados = cob.morosos.filter((m) => !filtroDepto.trim() || String(m.numero).toLowerCase().includes(filtroDepto.trim().toLowerCase()) || String(m.codigo_cobro || "").toLowerCase().includes(filtroDepto.trim().toLowerCase()));
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const todos = sel.size === cob.morosos.length && sel.size > 0;
+  const todos = filtrados.length > 0 && filtrados.every((m) => sel.has(m.unidad_id));
+  const toggleTodosFiltrados = () => setSel((s) => {
+    const n = new Set(s);
+    if (todos) filtrados.forEach((m) => n.delete(m.unidad_id));
+    else filtrados.forEach((m) => n.add(m.unidad_id));
+    return n;
+  });
   const enviar = async () => {
     setBusy(true); setMsg(null);
     try {
@@ -52,7 +58,7 @@ export default function Cobranza({ cob, api, onChange }) {
           </div>
           <table className="tabla">
             <thead><tr>
-              <th><input type="checkbox" aria-label="Seleccionar todos" checked={todos} onChange={() => setSel(todos ? new Set() : new Set(filtrados.map((m) => m.unidad_id)))} /></th>
+              <th><input type="checkbox" aria-label="Seleccionar todos" checked={todos} onChange={toggleTodosFiltrados} /></th>
               <th>Depto</th><th className="der">Saldo</th><th className="der">Atraso</th><th>Código de pago</th>
             </tr></thead>
             <tbody>{filtrados.map((m) => (

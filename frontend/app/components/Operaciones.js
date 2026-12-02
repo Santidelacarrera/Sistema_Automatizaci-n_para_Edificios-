@@ -4,8 +4,8 @@ import { clp } from "../../lib/api";
 import { Estado, fh } from "./ui";
 import Dispositivos from "./Dispositivos";
 
-const TITULOS = { resumen: "Resumen", incidencias: "Incidencias", proveedores: "Proveedores y mantenimiento", contabilidad: "Contabilidad", personal: "Personal y comunidad", ia: "Asistente IA", asambleas: "Asambleas", documentos: "Documentos", notificaciones: "Notificaciones", automatizaciones: "Automatizaciones", dispositivos: "Dispositivos", soporte: "Soporte", suscripcion: "Mi suscripción" };
-const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedores: "/proveedores", contabilidad: "/contabilidad/balance", personal: "/personal", ia: "/ia/analisis", asambleas: "/asambleas", documentos: "/documentos", notificaciones: "/notificaciones", automatizaciones: "/automatizaciones", dispositivos: "/dispositivos", soporte: "/soporte", suscripcion: "/suscripcion" };
+const TITULOS = { resumen: "Resumen", incidencias: "Incidencias", proveedores: "Proveedores y mantenimiento", contabilidad: "Contabilidad", personal: "Personal y comunidad", ia: "Asistente IA", asambleas: "Asambleas", documentos: "Documentos", encuestas: "Encuestas", notificaciones: "Notificaciones", automatizaciones: "Automatizaciones", dispositivos: "Dispositivos", soporte: "Soporte", suscripcion: "Mi suscripción" };
+const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedores: "/proveedores", contabilidad: "/contabilidad/balance", personal: "/personal", ia: "/ia/analisis", asambleas: "/asambleas", documentos: "/documentos", encuestas: "/encuestas", notificaciones: "/notificaciones", automatizaciones: "/automatizaciones", dispositivos: "/dispositivos", soporte: "/soporte", suscripcion: "/suscripcion" };
 const datosForm = (e) => Object.fromEntries(new FormData(e.currentTarget));
 
 export default function Operaciones({ api, esAdmin }) {
@@ -21,6 +21,12 @@ export default function Operaciones({ api, esAdmin }) {
   const [fuentes, setFuentes] = useState([]);
   const [respuesta, setRespuesta] = useState(null);
   const [reversa, setReversa] = useState(null);
+  const [contabExtra, setContabExtra] = useState({ movimientos: [], presupuestos: [], convenios: [], unidades: [] });
+  const [filtroEstadoContab, setFiltroEstadoContab] = useState("todos");
+  const [compromisos, setCompromisos] = useState([]);
+  const [registrosComunidad, setRegistrosComunidad] = useState([]);
+  const [anomalias, setAnomalias] = useState(null);
+  const [auditoria, setAuditoria] = useState(null);
   const apiRef = useRef(api); apiRef.current = api;
   const secuencia = useRef(0);
   const request = (m, p, b) => apiRef.current.operar(m, p, b);
@@ -28,10 +34,25 @@ export default function Operaciones({ api, esAdmin }) {
     const ticket = ++secuencia.current;
     try {
       const result = await request("GET", CAMINOS[seccion]);
-      if (ticket === secuencia.current) setDatos(result);
+      if (ticket !== secuencia.current) return;
+      setDatos(result);
+      if (seccion === "contabilidad" && esAdmin) {
+        const [movs, pres, convs, est] = await Promise.all([
+          request("GET", "/contabilidad/movimientos"),
+          request("GET", "/contabilidad/presupuestos"),
+          request("GET", "/convenios-pago"),
+          request("GET", "/estructura"),
+        ]);
+        if (ticket === secuencia.current) {
+          setContabExtra({ movimientos: movs || [], presupuestos: pres || [], convenios: convs || [], unidades: est?.unidades || [] });
+        }
+      } else if (seccion === "personal" && esAdmin) {
+        const regs = await request("GET", "/registros-comunidad");
+        if (ticket === secuencia.current) setRegistrosComunidad(regs || []);
+      }
     } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: e.message }); }
   };
-  useEffect(() => { setDatos(null); setDetalle(null); setMsg(null); cargar(tab); return () => { secuencia.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setMsg(null); cargar(tab); return () => { secuencia.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!esAdmin) return;
     Promise.all([request("GET", "/residentes"), request("GET", "/proveedores"), request("GET", "/mantenimientos")])
@@ -47,7 +68,13 @@ export default function Operaciones({ api, esAdmin }) {
   };
   const abrir = async (id, conservarMensaje = false) => {
     setBusy(true); if (!conservarMensaje) setMsg(null);
-    try { setDetalle(await request("GET", `${CAMINOS[tab]}/${id}`)); }
+    try {
+      const det = await request("GET", `${CAMINOS[tab]}/${id}`);
+      setDetalle(det);
+      if (tab === "asambleas") {
+        setCompromisos((await request("GET", `/asambleas/${id}/compromisos`)) || []);
+      }
+    }
     catch (e) { setMsg({ ok: false, t: e.message }); } finally { setBusy(false); }
   };
   const enviar = (ruta, transformar = (d) => d, despues) => async (e) => {
@@ -110,6 +137,23 @@ export default function Operaciones({ api, esAdmin }) {
           <label>Motivo de reversa<input name="motivo" minLength={10} maxLength={500} required /></label>
           <button className="btn peligro" disabled={busy}>Confirmar reversa</button><button type="button" className="btn sec" onClick={() => setReversa(null)}>Cancelar</button></form>}
       </section>
+      <section className="gestion-card"><h3>Seguridad y auditoría</h3>
+        <div className="fila-form">
+          <button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => { setAnomalias(await request("GET", "/accesos/anomalias")); }, "Anomalías revisadas.")}>Revisar anomalías de acceso</button>
+          <button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => { setAuditoria(await request("GET", "/auditoria")); }, "Auditoría cargada.")}>Ver auditoría reciente</button>
+        </div>
+        {anomalias && <div style={{ marginTop: 8 }}>
+          {anomalias.intentos_anomalos.length === 0 && anomalias.credenciales_duplicadas.length === 0
+            ? <p className="nota">Sin anomalías detectadas.</p>
+            : <>
+              {anomalias.intentos_anomalos.length > 0 && <ul className="items">{anomalias.intentos_anomalos.map((x, idx) => <li key={idx}>Rechazos reiterados: <code>{x.token}</code> en {x.punto} ({x.rechazos} veces)</li>)}</ul>}
+              {anomalias.credenciales_duplicadas.length > 0 && <ul className="items">{anomalias.credenciales_duplicadas.map((x, idx) => <li key={idx}>Credencial duplicada ({x.tipo}): <code>{x.valor}</code> × {x.cantidad}</li>)}</ul>}
+            </>}
+        </div>}
+        {auditoria && <ul className="items" style={{ marginTop: 8 }}>
+          {auditoria.slice(0, 20).map((e) => <li key={e.id}><b>{e.tipo}</b> · <small>{fh(e.creado)}</small></li>)}
+        </ul>}
+      </section>
     </>}
 
     {tab === "incidencias" && <>
@@ -168,6 +212,7 @@ export default function Operaciones({ api, esAdmin }) {
 
     {tab === "asambleas" && <>
       <p className="nota">Consultas comunitarias con registro de participación. La validez jurídica de las votaciones requiere revisión profesional.</p>
+      {esAdmin && api.descargar && <p><button type="button" className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar("/asambleas/informe-comite.pdf", "informe-comite.pdf"), "Informe para comité descargado.")}>Descargar informe para comité PDF</button></p>}
       {esAdmin && <section className="gestion-card"><h3>Preparar asamblea</h3><form className="gestion-form" onSubmit={enviar("/asambleas", (d) => ({ titulo: d.titulo, agenda: d.agenda, fecha: d.fecha, opciones: d.opciones.split("\n") }))}>
         <label>Título de asamblea<input name="titulo" minLength={3} maxLength={160} required /></label>
         <label>Agenda<textarea name="agenda" minLength={3} maxLength={10000} required /></label>
@@ -188,7 +233,21 @@ export default function Operaciones({ api, esAdmin }) {
         {detalle.mi_recibo && <p className="gestion-recibo">Recibo de su voto: <code>{detalle.mi_recibo}</code></p>}
         {esAdmin && detalle.estado === "abierta" && <form className="gestion-form" onSubmit={enviar(`/asambleas/${detalle.id}/cerrar`, undefined, () => abrir(detalle.id))}>
           <label>Acta y acuerdos<textarea name="acta" minLength={3} maxLength={20000} required /></label><button className="btn" disabled={busy}>Cerrar votación y guardar acta</button></form>}
-        {detalle.resultados && <><h4>Resultados</h4><table className="tabla"><thead><tr><th>Opción</th><th>Votos</th><th>Coeficiente</th></tr></thead><tbody>{detalle.resultados.map((r, i) => <tr key={i}><td>{r.opcion}</td><td>{r.votos}</td><td>{r.coeficiente}</td></tr>)}</tbody></table><h4>Acta</h4><p className="gestion-texto">{detalle.acta}</p></>}
+        {detalle.resultados && <><h4>Resultados</h4><table className="tabla"><thead><tr><th>Opción</th><th>Votos</th><th>Coeficiente</th></tr></thead><tbody>{detalle.resultados.map((r, i) => <tr key={i}><td>{r.opcion}</td><td>{r.votos}</td><td>{r.coeficiente}</td></tr>)}</tbody></table><h4>Acta</h4><p className="gestion-texto">{detalle.acta}</p>
+          {api.descargar && <button type="button" className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar(`/asambleas/${detalle.id}/acta.pdf`, `acta-asamblea-${detalle.id}.pdf`), "Acta PDF descargada.")}>Descargar acta PDF</button>}</>}
+        <h4>Compromisos y acuerdos</h4>
+        {compromisos.length === 0 ? <p className="vacio">Sin compromisos registrados para esta asamblea.</p> : <ul className="items">
+          {compromisos.map((c) => <li key={c.id}>
+            <b>{c.titulo}</b>{c.vencimiento ? ` · vence ${c.vencimiento}` : ""} · <span className="etq">{c.estado}</span>
+            {esAdmin && c.estado !== "cumplido" && <>{" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(async () => { await request("PATCH", `/asambleas/${detalle.id}/compromisos/${c.id}`, { estado: "cumplido" }); await abrir(detalle.id, true); }, "Compromiso marcado como cumplido.")}>Marcar cumplido</button></>}
+          </li>)}
+        </ul>}
+        {esAdmin && <form className="fila-form" onSubmit={enviar(`/asambleas/${detalle.id}/compromisos`, (d) => ({ titulo: d.titulo, vencimiento: d.vencimiento || null, notas: d.notas || "" }), () => abrir(detalle.id, true))}>
+          <label>Nuevo compromiso<input name="titulo" minLength={3} maxLength={160} required /></label>
+          <label>Vencimiento<input type="date" name="vencimiento" /></label>
+          <label>Notas<input name="notas" maxLength={500} /></label>
+          <button className="btn" disabled={busy}>Agregar compromiso</button>
+        </form>}
       </section>}
     </>}
 
@@ -214,6 +273,32 @@ export default function Operaciones({ api, esAdmin }) {
       </form>
       {respuesta?.respuesta && <article className="gestion-card"><p>{respuesta.respuesta}</p>{respuesta.fuentes.map((f, i) => <blockquote key={i}><strong>{f.titulo} · página {f.pagina}</strong><p>{f.fragmento}</p></blockquote>)}</article>}
       {respuesta?.estado && <pre className="gestion-texto">{JSON.stringify(respuesta.estado, null, 2)}</pre>}
+    </>}
+
+    {tab === "encuestas" && <>
+      {esAdmin && <section className="gestion-card"><h3>Nueva encuesta comunitaria</h3>
+        <form className="gestion-form" onSubmit={enviar("/encuestas")}>
+          <label>Título de encuesta<input name="titulo" minLength={3} maxLength={160} required /></label>
+          <label>Pregunta a la comunidad<textarea name="pregunta" minLength={5} maxLength={500} required /></label>
+          <button className="btn" disabled={busy}>Publicar encuesta</button>
+        </form>
+      </section>}
+      {datos?.length === 0 && <p className="vacio">No hay encuestas publicadas.</p>}
+      <ul className="items">{datos?.map((enc) => (
+        <li key={enc.id}>
+          <b>{enc.titulo}</b> · {enc.total_respuestas} respuesta(s) · Satisfacción: <strong>{enc.indice_satisfaccion} / 5</strong>
+          <p>{enc.pregunta}</p>
+          {enc.activa && <form className="fila-form" onSubmit={enviar(`/encuestas/${enc.id}/responder`, (d) => ({ ...d, puntaje: Number(d.puntaje) }))}>
+            <label>Puntaje (1 a 5)
+              <select name="puntaje" defaultValue="5">
+                {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <label>Comentario (opcional)<input name="comentario" maxLength={400} /></label>
+            <button className="btn" disabled={busy}>Enviar respuesta</button>
+          </form>}
+        </li>
+      ))}</ul>
     </>}
 
     {tab === "notificaciones" && <>
@@ -254,6 +339,36 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="btn" disabled={busy}>Registrar en libro contable</button>
         </form>
       </section>
+      <section className="gestion-card"><h3>Libro de movimientos contables</h3>
+        <label>Filtrar por estado<select value={filtroEstadoContab} onChange={(e) => setFiltroEstadoContab(e.target.value)}>
+          <option value="todos">Todos</option>
+          <option value="pendiente">Pendiente</option>
+          <option value="aprobado">Aprobado</option>
+          <option value="pagado">Pagado</option>
+          <option value="confirmado">Confirmado</option>
+          <option value="anulado">Anulado</option>
+        </select></label>
+        {contabExtra.movimientos.filter((m) => filtroEstadoContab === "todos" || m.estado === filtroEstadoContab).length === 0
+          ? <p className="vacio">No hay movimientos contables para mostrar.</p>
+          : <ul className="items">
+            {contabExtra.movimientos
+              .filter((m) => filtroEstadoContab === "todos" || m.estado === filtroEstadoContab)
+              .map((m) => (
+                <li key={m.id}>
+                  <b>{m.tipo.toUpperCase()}</b> · {m.concepto} · {clp(m.monto)} · {m.periodo} · <span className="etq">{m.estado}</span>
+                  {m.estado === "pendiente" && <>
+                    {" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/contabilidad/movimientos/${m.id}`, { estado: "aprobado" }), "Movimiento aprobado.")}>Aprobar</button>
+                  </>}
+                  {["pendiente", "aprobado"].includes(m.estado) && <>
+                    {" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/contabilidad/movimientos/${m.id}`, { estado: "pagado" }), "Movimiento marcado como pagado.")}>Marcar pagado</button>
+                  </>}
+                  {m.estado !== "anulado" && <>
+                    {" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/contabilidad/movimientos/${m.id}`, { estado: "anulado" }), "Movimiento anulado.")}>Anular</button>
+                  </>}
+                </li>
+              ))}
+          </ul>}
+      </section>
       <section className="gestion-card"><h3>Presupuesto por rubro</h3>
         <form className="fila-form" onSubmit={enviar("/contabilidad/presupuestos", (d) => ({ ...d, monto_presupuestado: Number(d.monto_presupuestado) }))}>
           <label>Período (AAAA-MM)<input name="periodo" defaultValue={new Date().toISOString().slice(0, 7)} required /></label>
@@ -261,6 +376,30 @@ export default function Operaciones({ api, esAdmin }) {
           <label>Presupuesto (CLP)<input name="monto_presupuestado" type="number" min="0" required /></label>
           <button className="btn" disabled={busy}>Guardar presupuesto</button>
         </form>
+        {contabExtra.presupuestos.length > 0 && <ul className="items">
+          {contabExtra.presupuestos.map((p) => <li key={p.id}>{p.periodo} · <b>{p.categoria}</b> · {clp(p.monto_presupuestado)}</li>)}
+        </ul>}
+      </section>
+      <section className="gestion-card"><h3>Convenios de pago</h3>
+        <form className="gestion-form" onSubmit={enviar("/convenios-pago", (d) => ({
+          unidad_id: Number(d.unidad_id),
+          monto_total: Number(d.monto_total),
+          pie_inicial: d.pie_inicial ? Number(d.pie_inicial) : 0,
+          cuotas: Number(d.cuotas),
+          tasa_interes_pct: d.tasa_interes_pct ? Number(d.tasa_interes_pct) : 0,
+          observaciones: d.observaciones || "",
+        }))}>
+          <label>Departamento<select name="unidad_id" required><option value="">Elegir unidad</option>{contabExtra.unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}</select></label>
+          <label>Monto total (CLP)<input name="monto_total" type="number" min="1" step="0.01" required /></label>
+          <label>Pie inicial (CLP)<input name="pie_inicial" type="number" min="0" step="0.01" defaultValue="0" /></label>
+          <label>Cuotas (1 a 60)<input name="cuotas" type="number" min="1" max="60" defaultValue="6" required /></label>
+          <label>Tasa interés mensual (%)<input name="tasa_interes_pct" type="number" min="0" max="100" step="0.01" defaultValue="0" /></label>
+          <label>Observaciones<input name="observaciones" maxLength={400} /></label>
+          <button className="btn" disabled={busy}>Registrar convenio</button>
+        </form>
+        {contabExtra.convenios.length === 0 ? <p className="vacio">No hay convenios de pago registrados.</p> : <ul className="items">
+          {contabExtra.convenios.map((c) => <li key={c.id}>Unidad #{c.unidad_id} · {clp(c.monto_total)} · {c.cuotas_pagadas}/{c.cuotas} cuota(s) · <span className="etq">{c.estado}</span></li>)}
+        </ul>}
       </section>
     </>}
 
@@ -284,6 +423,9 @@ export default function Operaciones({ api, esAdmin }) {
           <label>Contacto / Detalle<input name="detalle" maxLength={500} /></label>
           <button className="btn" disabled={busy}>Guardar registro</button>
         </form>
+        {registrosComunidad.length === 0 ? <p className="vacio">No hay registros de comunidad cargados.</p> : <ul className="items">
+          {registrosComunidad.map((r) => <li key={r.id}><span className="etq">{r.categoria}</span> <b>{r.titulo}</b>{r.rut ? ` · ${r.rut}` : ""}{r.detalle ? ` · ${r.detalle}` : ""}</li>)}
+        </ul>}
       </section>
     </>}
 

@@ -43,6 +43,8 @@ jobs:
         run: |
           pip install ruff
           ruff check --select E9,F63,F7,F82,F401,F811,F841 . ../scripts ../firmware --exclude migrations
+      - name: Escáner de secretos
+        run: python ../scripts/escaner_secretos.py
       - name: Pruebas (SQLite)
         run: pytest -q
       - name: Migraciones contra PostgreSQL real (va primero, la suite siguiente vacía la base)
@@ -109,6 +111,7 @@ jobs:
         run: |
           printf 'DOMINIO=panel.ejemplo.cl\nJWT_SECRET=valor-de-prueba-solo-validacion-12345678901234567890\n' > .env
           docker compose config -q
+          docker compose --profile lpr config -q
       - name: Caddyfile válido
         run: docker run --rm -e DOMINIO=panel.ejemplo.cl -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile
 
@@ -126,8 +129,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
-      - name: Auditoría de dependencias de producción (sólo falla en críticas)
-        run: npm audit --omit=dev --audit-level=critical
+      - name: Auditoría de dependencias de producción (falla en high/critical)
+        run: npm audit --omit=dev --audit-level=high
       - run: npx playwright install --with-deps chromium
       - name: E2E del panel (modo demo)
         run: npx playwright test

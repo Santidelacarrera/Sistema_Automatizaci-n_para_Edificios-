@@ -11,6 +11,13 @@ x-logs: &logs
   driver: json-file
   options: {max-size: "10m", max-file: "5"}
 
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 200
+
 services:
   db:
     profiles: ["db-local"]          # sólo si se activa el perfil db-local
@@ -24,6 +31,7 @@ services:
   redis:
     image: redis:7
     restart: unless-stopped
+    <<: *hardening
     logging: *logs
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -33,6 +41,7 @@ services:
   api:
     build: ./backend
     restart: unless-stopped
+    <<: *hardening
     logging: *logs
     env_file: .env
     environment:
@@ -59,11 +68,15 @@ services:
       args:
         NEXT_PUBLIC_API_URL: https://${DOMINIO:?defina DOMINIO en .env}
     restart: unless-stopped
+    <<: *hardening
     logging: *logs
     expose: ["3000"]
   proxy:
     image: caddy:2
     restart: unless-stopped
+    <<: *hardening
+    cap_add:
+      - NET_BIND_SERVICE
     logging: *logs
     ports: ["80:80", "443:443"]
     environment:
@@ -79,6 +92,7 @@ services:
     build: ./backend
     restart: unless-stopped
     command: celery -A app.tasks.celery worker -l info
+    <<: *hardening
     logging: *logs
     env_file: .env
     environment:
@@ -92,14 +106,33 @@ services:
     build: ./backend
     restart: unless-stopped
     command: celery -A app.tasks.celery beat -l info
+    <<: *hardening
     logging: *logs
     env_file: .env
     environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://edificios:${DB_PASSWORD:-}@db:5432/edificios}
       REDIS_URL: redis://redis:6379/0
       CELERY_EAGER: "false"
       ENTORNO: ${ENTORNO:-produccion}   # producción por defecto: exige JWT propio y PostgreSQL
     depends_on:
       redis: {condition: service_healthy}
+
+  lpr:
+    build: ./backend
+    profiles: ["lpr"]
+    restart: unless-stopped
+    command: uvicorn integraciones.lpr.servidor:app --host 0.0.0.0 --port 8090
+    <<: *hardening
+    logging: *logs
+    env_file: .env
+    environment:
+      LPR_BACKEND_URL: http://api:8000
+      LPR_REDIS_URL: redis://redis:6379/1
+    expose: ["8090"]
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
 volumes:
   pgdata:
   caddy_datos:

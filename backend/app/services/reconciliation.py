@@ -25,20 +25,35 @@ def normalizar_rut(s: str) -> str:
 def leer_cartola(contenido: bytes | str) -> list[dict]:
     """CSV con columnas: fecha, descripcion, monto, id (opcional). Sólo abonos (>0)."""
     if isinstance(contenido, bytes):
-        contenido = contenido.decode("utf-8-sig")
-    df = pd.read_csv(io.StringIO(contenido), dtype=str).rename(columns=str.lower)
+        try:
+            contenido = contenido.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            contenido = contenido.decode("cp1252")
+    try:
+        df = pd.read_csv(io.StringIO(contenido), dtype=str).rename(columns=str.lower)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
+        raise ValueError("Cartola CSV vacía o con formato inválido") from exc
     for col in ("fecha", "descripcion", "monto"):
         if col not in df.columns:
             raise ValueError(f"Cartola sin columna '{col}'")
     movs = []
     for i, r in df.iterrows():
-        monto = float(str(r["monto"]).replace(".", "").replace(",", ".")) if "," in str(r["monto"]) \
-            else float(r["monto"])
+        raw_m = str(r["monto"]).strip()
+        try:
+            monto = float(raw_m.replace(".", "").replace(",", ".")) if "," in raw_m else float(raw_m)
+        except ValueError as exc:
+            raise ValueError(f"Monto inválido en fila {i + 2}") from exc
         if not math.isfinite(monto) or monto > 999999999999:
             raise ValueError("Monto inválido")
         if monto <= 0:
             continue
-        movs.append({"fecha": pd.to_datetime(r["fecha"], dayfirst=True).date(),
+        if pd.isna(r["fecha"]):
+            raise ValueError(f"Fecha inválida en fila {i + 2}")
+        try:
+            fecha_val = pd.to_datetime(r["fecha"], dayfirst=True).date()
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"Fecha inválida en fila {i + 2}") from exc
+        movs.append({"fecha": fecha_val,
                      "descripcion": str(r["descripcion"]), "monto": monto,
                      "id": str(r.get("id") if "id" in df.columns and pd.notna(r.get("id")) else f"{r['fecha']}|{r['descripcion']}|{monto}|{i}")})
     return movs
@@ -52,7 +67,7 @@ def _buscar_unidad(db: Session, edificio_id: str, texto: str) -> Unidad | None:
             return u
     for m in RE_RUT.finditer(texto):
         rut = normalizar_rut(m.group(0))
-        for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id)):
+        for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id).order_by(Residente.activo.desc())):
             if normalizar_rut(r.rut) == rut:
                 return r.unidad
     return None

@@ -173,7 +173,11 @@ def test_servidor_baja_confianza_y_formato_invalido(servidor):
     h = {"X-LPR-Token": "tok-camara"}
     baja = servidor.post("/lpr/evento", json={"patente": "BBCD12", "confianza": 0.4}, headers=h)
     assert baja.status_code == 202 and baja.json()["estado"] == "rechazada_confianza" and baja.json()["abrir"] is False
+    assert baja.headers["X-Content-Type-Options"] == "nosniff"
+    assert baja.headers["Cache-Control"] == "no-store"
     assert servidor.post("/lpr/evento", json={"patente": "BBCD12", "confianza": 93}, headers=h).status_code == 422
+    assert servidor.post("/lpr/evento", content=b"{no-json", headers=h).status_code == 422
+    assert servidor.post("/lpr/evento", content=b"{" + b"a" * 70_000 + b"}", headers=h).status_code == 413
 
 
 # ---------- formatos chilenos y tipo de credencial ----------
@@ -220,3 +224,11 @@ def test_traductor_no_abre_con_patente_de_baja_confianza_en_modo_y(client, seed,
     db.commit()
     res = Traductor(CFG, http=client).procesar(Lectura("BBCD12", 0.40))
     assert res.estado == "rechazada_confianza" and res.abrir is False
+
+
+def test_traductor_falla_cerrado_con_json_invalido_en_200():
+    def backend(_request):
+        return httpx.Response(200, content=b"<html>bad-gateway</html>")
+    t = Traductor(CFG, http=httpx.Client(base_url="http://testserver", transport=httpx.MockTransport(backend)))
+    res = t.procesar(Lectura("BBCD12", 0.95))
+    assert res.estado == "error_backend" and res.abrir is False

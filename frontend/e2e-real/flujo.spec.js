@@ -107,3 +107,30 @@ test("reservas y finanzas contra el backend real: QR autenticado, quincho con ta
   await expect(page.getByText(/pagos conciliados/)).toContainText("1");
   await expect(page.getByText("Deposito desconocido")).toBeVisible();
 });
+
+test("recuperación de contraseña desde el login", async ({ page, request }) => {
+  const loginRes = await request.post(`${API}/auth/login`, { data: { edificio_id: ED, email: EMAIL, password: PASS } });
+  const headers = { Authorization: `Bearer ${(await loginRes.json()).access_token}` };
+  const panel = await (await request.get(`${API}/edificios/${ED}/panel`, { headers })).json();
+  const unidadId = panel.unidades[0].id;
+  await request.post(`${API}/edificios/${ED}/residentes`, {
+    headers,
+    data: { nombre: "Recuperacion E2E", rut: "44444444-4", email: "rec.e2e@x.cl", telefono: "56944444444", unidad_id: unidadId, rol: "residente" },
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "¿Olvidaste tu contraseña?" }).click();
+  await page.getByLabel("Edificio").fill(ED);
+  await page.getByLabel("Correo").fill("rec.e2e@x.cl");
+  await page.getByRole("button", { name: "Enviar código de recuperación" }).click();
+  await expect(page.getByLabel("Código de recuperación")).toBeVisible();
+  await page.getByLabel("Nueva contraseña").fill("ClaveNuevaE2E99");
+  await page.getByRole("button", { name: "Cambiar contraseña" }).click();
+  await expect(page.getByText("Contraseña actualizada.")).toBeVisible();
+
+  await page.getByLabel("Edificio").fill(ED);
+  await page.getByLabel("Correo").fill("rec.e2e@x.cl");
+  await page.getByLabel("Contraseña").fill("ClaveNuevaE2E99");
+  await page.getByRole("button", { name: "Entrar" }).click();
+  await expect(page.getByRole("heading", { name: "Mi depto" })).toBeVisible();
+});

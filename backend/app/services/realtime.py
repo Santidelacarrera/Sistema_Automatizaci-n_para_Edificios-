@@ -1,4 +1,5 @@
 """Gestor de conexiones WebSocket por edificio para eventos en tiempo real."""
+import asyncio
 from collections import defaultdict
 import logging
 from fastapi import WebSocket
@@ -11,6 +12,10 @@ class ConnectionManager:
 
     def __init__(self) -> None:
         self._salas: dict[str, set[WebSocket]] = defaultdict(set)
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        self._loop = loop
 
     async def conectar(self, edificio_id: str, ws: WebSocket) -> None:
         await ws.accept()
@@ -38,6 +43,16 @@ class ConnectionManager:
                 log.debug("Desconectando WebSocket inactivo en %s: %s", edificio_id, exc)
                 self.desconectar(edificio_id, ws)
         return enviados
+
+    def emitir_desde_sync(self, edificio_id: str, evento: dict) -> bool:
+        """Despacha un evento desde handlers síncronos cuando hay un event loop activo y clientes conectados."""
+        if not self._loop or self._loop.is_closed() or not self._salas.get(edificio_id):
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(self.emitir(edificio_id, evento), self._loop)
+            return True
+        except RuntimeError:
+            return False
 
 
 realtime_manager = ConnectionManager()

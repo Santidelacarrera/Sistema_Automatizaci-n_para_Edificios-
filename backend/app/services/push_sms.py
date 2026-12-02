@@ -1,4 +1,6 @@
 """Adaptadores para notificaciones Push (FCM / Web Push) y SMS (Twilio REST API)."""
+from urllib.parse import quote
+
 import httpx
 
 from ..config import settings
@@ -23,6 +25,7 @@ def enviar_push(token_o_endpoint: str, titulo: str, cuerpo: str) -> ResultadoEnv
             "https://fcm.googleapis.com/fcm/send",
             headers={"Authorization": f"key={settings.fcm_server_key}", "Content-Type": "application/json"},
             timeout=10,
+            follow_redirects=False,
             json={"to": token_o_endpoint, "notification": {"title": titulo, "body": cuerpo}},
         )
     except httpx.TimeoutException:
@@ -40,11 +43,13 @@ def enviar_sms(telefono: str, mensaje: str) -> ResultadoEnvio:
     if not sms_configurado():
         return ResultadoEnvio("sms", NO_CONFIGURADO, "Faltan TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM_NUMBER en .env")
     destino = telefono if telefono.startswith("+") else f"+{telefono}"
+    sid_url = quote(settings.twilio_account_sid, safe="")
     try:
         r = httpx.post(
-            f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Messages.json",
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid_url}/Messages.json",
             auth=(settings.twilio_account_sid, settings.twilio_auth_token),
             timeout=10,
+            follow_redirects=False,
             data={"From": settings.twilio_from_number, "To": destino, "Body": mensaje[:1600]},
         )
     except httpx.TimeoutException:

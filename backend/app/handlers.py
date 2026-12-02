@@ -12,7 +12,8 @@ def _notificar_unidad(db: Session, unidad_id: int, texto: str) -> None:
     unidad = db.get(Unidad, unidad_id)
     if unidad:
         residentes = db.scalars(select(Residente).where(Residente.unidad_id == unidad_id,
-                                                        Residente.edificio_id == unidad.edificio_id)).all()
+                                                        Residente.edificio_id == unidad.edificio_id,
+                                                        Residente.activo.is_(True))).all()
         notificar(db, unidad.edificio_id, residentes, "Actividad de su comunidad", texto)
 
 

@@ -1,9 +1,11 @@
 """Consultas comunitarias trazables. No certifica validez jurídica de una votación."""
 import hashlib
+import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import utcnow
@@ -108,7 +110,7 @@ def votar(edificio_id: str, asamblea_id: int, body: VotoIn, user: User, db: Sess
     p = mi_participacion(db, edificio_id, a.id, user)
     if not p.presente:
         raise HTTPException(409, "Confirme asistencia antes de votar")
-    if body.opcion >= len(a.opciones):
+    if body.opcion < 0 or body.opcion >= len(a.opciones):
         raise HTTPException(422, "Opción no existe")
     if db.scalar(select(Voto.id).where(Voto.participante_id == p.id)):
         raise HTTPException(409, "El representante ya votó")
@@ -116,7 +118,11 @@ def votar(edificio_id: str, asamblea_id: int, body: VotoIn, user: User, db: Sess
     v = Voto(edificio_id=edificio_id, asamblea_id=a.id, participante_id=p.id, opcion=body.opcion, recibo=recibo)
     db.add(v)
     auditar(db, user, edificio_id, "asamblea.voto", a.id, recibo=recibo)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "El representante ya votó") from None
     return {"recibo": recibo}
 
 
@@ -140,20 +146,20 @@ def informe_comite(edificio_id: str, user: Admin, db: Session = Depends(get_db))
     ed = edificio(db, user, edificio_id)
     asambleas = db.scalars(select(Asamblea).where(Asamblea.edificio_id == edificio_id).order_by(Asamblea.id.desc())).all()
     compromisos = db.scalars(select(CompromisoAsamblea).where(CompromisoAsamblea.edificio_id == edificio_id)).all()
-    incidencias_abiertas = db.scalars(select(Incidencia).where(
+    incidencias_abiertas = db.scalar(select(func.count(Incidencia.id)).where(
         Incidencia.edificio_id == edificio_id, Incidencia.estado.not_in(["resuelta", "cerrada"]),
-    )).all()
-    deuda = sum(float(c.saldo) for c in db.scalars(select(Cargo).where(Cargo.edificio_id == edificio_id)).all())
-    recaudado = sum(float(p.monto) for p in db.scalars(select(Pago).where(
+    )) or 0
+    deuda = float(db.scalar(select(func.coalesce(func.sum(Cargo.saldo), 0)).where(Cargo.edificio_id == edificio_id)) or 0)
+    recaudado = float(db.scalar(select(func.coalesce(func.sum(Pago.monto), 0)).where(
         Pago.edificio_id == edificio_id, Pago.conciliado.is_(True), Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None),
-    )).all())
+    )) or 0)
     return {
         "edificio": ed.nombre,
         "asambleas_total": len(asambleas),
         "ultima_asamblea": ficha(asambleas[0], CAMPOS) if asambleas else None,
         "compromisos_pendientes": sum(1 for c in compromisos if c.estado != "cumplido"),
         "compromisos_cumplidos": sum(1 for c in compromisos if c.estado == "cumplido"),
-        "incidencias_abiertas": len(incidencias_abiertas),
+        "incidencias_abiertas": incidencias_abiertas,
         "deuda_pendiente": round(deuda, 2),
         "recaudado_acumulado": round(recaudado, 2),
     }
@@ -175,8 +181,9 @@ def informe_comite_pdf(edificio_id: str, user: Admin, db: Session = Depends(get_
     ]
     data = pdf("Informe para el Comité", datos["edificio"], ["Indicador", "Valor"], filas,
                ["Resumen ejecutivo de gobernanza, mantenimiento y cobranza."])
+    nombre_seguro = re.sub(r"[^A-Za-z0-9_-]", "_", edificio_id)[:40] or "edificio"
     return Response(data, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="informe-comite-{edificio_id}.pdf"',
+                    headers={"Content-Disposition": f'attachment; filename="informe-comite-{nombre_seguro}.pdf"',
                              "Cache-Control": "no-store"})
 
 
@@ -226,11 +233,21 @@ def crear_compromiso(edificio_id: str, asamblea_id: int, body: dict, user: Admin
     if len(titulo) < 3 or len(titulo) > 160:
         raise HTTPException(422, "El título del compromiso debe tener entre 3 y 160 caracteres")
     resp_id = body.get("responsable_id")
-    if resp_id is not None:
-        recurso(db, Residente, edificio_id, int(resp_id))
-    venc = dt_date.fromisoformat(body["vencimiento"]) if body.get("vencimiento") else None
+    resp_int = None
+    if resp_id is not None and resp_id != "":
+        if isinstance(resp_id, bool):
+            raise HTTPException(422, "responsable_id inválido")
+        try:
+            resp_int = int(resp_id)
+        except (ValueError, TypeError):
+            raise HTTPException(422, "responsable_id inválido") from None
+        recurso(db, Residente, edificio_id, resp_int)
+    try:
+        venc = dt_date.fromisoformat(str(body["vencimiento"])) if body.get("vencimiento") else None
+    except ValueError:
+        raise HTTPException(422, "Fecha de vencimiento inválida (use AAAA-MM-DD)") from None
     c = CompromisoAsamblea(edificio_id=edificio_id, asamblea_id=a.id, titulo=titulo,
-                           responsable_id=int(resp_id) if resp_id else None, vencimiento=venc,
+                           responsable_id=resp_int, vencimiento=venc,
                            notas=str(body.get("notas") or "")[:500])
     db.add(c)
     db.flush()

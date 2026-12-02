@@ -27,8 +27,12 @@ def rut_valido(rut: str) -> bool:
 
 def rut_formato(rut: str) -> str:
     """'12345678-5' -> '12.345.678-5' (formato visible para el residente)."""
-    canon = rut_normalizar(rut)
-    cuerpo, dv = canon.split("-")
+    canon = rut_normalizar(rut or "")
+    if "-" not in canon:
+        return rut or ""
+    cuerpo, dv = canon.split("-", 1)
+    if not cuerpo.isdigit():
+        return rut or ""
     return f"{int(cuerpo):,}".replace(",", ".") + f"-{dv}"
 
 

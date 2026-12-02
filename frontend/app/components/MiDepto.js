@@ -6,6 +6,7 @@ import { Confirmar, Estado, fh, hoyISO } from "./ui";
 import Icono from "./Icono";
 
 const DESGLOSE = [["cuota_base", "Cuota base, según su alícuota"], ["agua", "Agua caliente y calefacción"], ["fondo_reserva", "Aporte al fondo de reserva"], ["intereses_multas", "Intereses y multas"], ["otros", "Otros cargos (reservas)"]];
+const ETIQUETAS_PASARELA = { transbank: "Webpay (Transbank)", mercadopago: "Mercado Pago", khipu: "Khipu", sandbox: "Sandbox" };
 
 function Visitas({ api, d, recargar, unidadId }) {
   const vacio = { nombre_visita: "", desde: "", hasta: "", patente: "", usa_estacionamiento: true };
@@ -100,6 +101,140 @@ function Reservar({ api, recargar, unidadId }) {
       {esp && <p className="nota">{esp.tarifa ? `Uso: ${clp(esp.tarifa)}, se suma al gasto común. ` : "Sin costo de uso. "}{esp.aforo ? `Máximo ${esp.aforo} personas. ` : ""}{esp.horario ? `Horario permitido: ${esp.horario.desde} a ${esp.horario.hasta}.` : ""}</p>}
       {dia && (dia.abierto === false ? <p className="vacio">Ese día el espacio no está disponible según el reglamento.</p> : dia.ocupadas.length === 0 ? <p className="nota">El {f.fecha.split("-").reverse().join("-")} está libre todo el día.</p> : (
         <div className="nota"><p>Ya reservado ese día:</p><ul className="franjas">{dia.ocupadas.map((o, i) => <li key={i}>{fh(o.desde)} a {fh(o.hasta).slice(-5)}</li>)}</ul></div>))}
+      {dia?.bloqueos?.length > 0 && (
+        <div className="nota"><p>Bloqueos por mantención:</p><ul className="franjas">{dia.bloqueos.map((b, i) => <li key={i}>{fh(b.desde)} a {fh(b.hasta).slice(-5)} · {b.motivo}</li>)}</ul></div>)}
+      <Estado msg={msg} />
+    </section>
+  );
+}
+
+const DIAS_SEMANA = [[0, "Lun"], [1, "Mar"], [2, "Mié"], [3, "Jue"], [4, "Vie"], [5, "Sáb"], [6, "Dom"]];
+
+function VisitasRecurrentes({ api, unidadId }) {
+  const [lista, setLista] = useState([]);
+  const [f, setF] = useState({ nombre_visita: "", patente: "", hora_desde: "08:00", hora_hasta: "20:00", dias: [0, 2, 4] });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const cargar = useCallback(async () => {
+    try {
+      const todas = await api.operar("GET", "/visitas-recurrentes");
+      setLista(unidadId ? (todas || []).filter((x) => x.unidad_id === unidadId) : (todas || []));
+    } catch {}
+  }, [unidadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const toggleDia = (d) => setF((prev) => ({
+    ...prev, dias: prev.dias.includes(d) ? prev.dias.filter((x) => x !== d) : [...prev.dias, d].sort((a, b) => a - b),
+  }));
+
+  const crear = async (e) => {
+    e.preventDefault(); if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", "/visitas-recurrentes", {
+        ...(unidadId ? { unidad_id: unidadId } : {}),
+        nombre_visita: f.nombre_visita.trim(),
+        patente: f.patente.trim().toUpperCase(),
+        dias_semana: f.dias,
+        hora_desde: f.hora_desde,
+        hora_hasta: f.hora_hasta,
+      });
+      setF({ nombre_visita: "", patente: "", hora_desde: "08:00", hora_hasta: "20:00", dias: [0, 2, 4] });
+      setMsg({ ok: true, t: "Visita recurrente autorizada." });
+      await cargar();
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  const revocar = async (id) => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("DELETE", `/visitas-recurrentes/${id}`);
+      setMsg({ ok: true, t: "Autorización recurrente revocada." });
+      await cargar();
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section aria-labelledby="h-vrec">
+      <h3 id="h-vrec">Visitas recurrentes</h3>
+      <form className="fila-form" onSubmit={crear}>
+        <label className="ancho">Nombre persona recurrente<input value={f.nombre_visita} onChange={(e) => setF({ ...f, nombre_visita: e.target.value })} minLength={2} maxLength={120} required /></label>
+        <label>Patente (opcional)<input value={f.patente} onChange={(e) => setF({ ...f, patente: e.target.value.toUpperCase() })} maxLength={8} /></label>
+        <label>Hora desde<input type="time" value={f.hora_desde} onChange={(e) => setF({ ...f, hora_desde: e.target.value })} required /></label>
+        <label>Hora hasta<input type="time" value={f.hora_hasta} onChange={(e) => setF({ ...f, hora_hasta: e.target.value })} required /></label>
+        <div className="fila-form">
+          {DIAS_SEMANA.map(([num, etq]) => (
+            <label key={num} className="chk"><input type="checkbox" checked={f.dias.includes(num)} onChange={() => toggleDia(num)} />{etq}</label>
+          ))}
+        </div>
+        <button className="btn" disabled={busy || f.dias.length === 0}>Autorizar visita recurrente</button>
+      </form>
+      <Estado msg={msg} />
+      {lista.length > 0 && (
+        <ul className="items compacta">
+          {lista.map((v) => (
+            <li key={v.id}>
+              <b>{v.nombre_visita}</b>{v.patente && <> · <code>{v.patente}</code></>} · {v.hora_desde}–{v.hora_hasta} · días {(v.dias_semana || []).map((d) => DIAS_SEMANA.find((x) => x[0] === d)?.[1]).filter(Boolean).join(", ")}
+              <button type="button" className="mini" disabled={busy} onClick={() => revocar(v.id)}>Revocar</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function MiPerfil({ api, onSalir }) {
+  const [p, setP] = useState(null);
+  const [pw, setPw] = useState({ password_actual: "", password: "" });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.operar("GET", "/mi-perfil").then(setP).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const guardarDatos = async (e) => {
+    e.preventDefault(); if (busy || !p) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await api.operar("PATCH", "/mi-perfil", { nombre: p.nombre, email: p.email, telefono: p.telefono });
+      setP(r); setMsg({ ok: true, t: "Datos de contacto actualizados." });
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  const cambiarClave = async (e) => {
+    e.preventDefault(); if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("PATCH", "/mi-perfil", pw);
+      setPw({ password_actual: "", password: "" });
+      setMsg({ ok: true, t: "Contraseña actualizada. Por seguridad inicie sesión nuevamente." });
+      setTimeout(() => onSalir(), 900);
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    finally { setBusy(false); }
+  };
+
+  if (!p) return null;
+  return (
+    <section aria-labelledby="h-perf">
+      <h3 id="h-perf">Mi perfil y seguridad</h3>
+      <form className="fila-form" onSubmit={guardarDatos}>
+        <label>Mi nombre<input value={p.nombre || ""} onChange={(e) => setP({ ...p, nombre: e.target.value })} minLength={2} maxLength={120} required /></label>
+        <label>Correo de contacto<input type="email" value={p.email || ""} onChange={(e) => setP({ ...p, email: e.target.value })} maxLength={160} /></label>
+        <label>Teléfono de contacto<input value={p.telefono || ""} onChange={(e) => setP({ ...p, telefono: e.target.value })} maxLength={20} /></label>
+        <button className="btn" disabled={busy}>Guardar datos de perfil</button>
+      </form>
+      <form className="fila-form" style={{ marginTop: "0.75rem" }} onSubmit={cambiarClave}>
+        <label>Contraseña actual<input type="password" value={pw.password_actual} onChange={(e) => setPw({ ...pw, password_actual: e.target.value })} required autoComplete="current-password" /></label>
+        <label>Nueva contraseña<input type="password" value={pw.password} onChange={(e) => setPw({ ...pw, password: e.target.value })} minLength={8} required autoComplete="new-password" /></label>
+        <button className="btn sec" disabled={busy}>Actualizar contraseña</button>
+      </form>
       <Estado msg={msg} />
     </section>
   );
@@ -111,6 +246,8 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
   const [err, setErr] = useState("");
   const [f, setF] = useState({ monto: "", banco: "", nro_operacion: "", fecha_transferencia: hoyISO() });
   const [msg, setMsg] = useState(null);
+  const [provPago, setProvPago] = useState("");
+  const [pagando, setPagando] = useState(false);
   const apiRef = useRef(api);
   apiRef.current = api;
   const cargar = useCallback(async () => {
@@ -126,6 +263,24 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
 
   if (!d) return <main className="cargando">{err || "Abriendo su departamento…"}</main>;
   const c = d.cuenta;
+  const pasarela = d.pasarela;
+  const provActual = provPago || pasarela?.proveedor || "";
+  const pagarEnLinea = async () => {
+    if (pagando || !provActual) return;
+    setPagando(true); setErr(""); setMsg(null);
+    try {
+      const retorno = typeof window !== "undefined" ? `${window.location.origin}/mi-depto` : "";
+      const tx = await api.operar("POST", "/pagos/pasarela/iniciar", { proveedor: provActual, monto: c.deuda, url_retorno: retorno });
+      if (provActual === "sandbox") {
+        await api.operar("POST", `/pagos/pasarela/${tx.id}/confirmar`, { resultado_sandbox: "autorizada" });
+        setMsg({ ok: true, t: `Pago en línea sandbox autorizado (${tx.orden_compra}).` });
+        await cargar();
+      } else if (tx.url_pago && typeof window !== "undefined") {
+        window.location.assign(tx.url_pago);
+      }
+    } catch (e) { setErr(e.message); }
+    finally { setPagando(false); }
+  };
   const contenido = (
     <>
         {err && <p role="alert" className="banda">{err}</p>}
@@ -142,14 +297,12 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
             <table className="tabla"><tbody>
               {DESGLOSE.filter(([k]) => c.desglose[k] > 0).map(([k, t]) => <tr key={k}><td>{t}</td><td className="der">{clp(c.desglose[k])}</td></tr>)}
             </tbody><tfoot><tr><th>Total a pagar</th><th className="der">{clp(c.deuda)}</th></tr></tfoot></table>)}
-            {api.operar && c.deuda > 0 && <button className="btn" style={{ marginLeft: "0.5rem" }} onClick={async () => {
-              try {
-                const tx = await api.operar("POST", "/pagos/pasarela/iniciar", { proveedor: "sandbox", monto: c.deuda });
-                await api.operar("POST", `/pagos/pasarela/${tx.id}/confirmar`, { resultado_sandbox: "autorizada" });
-                setMsg({ ok: true, t: `Pago en línea sandbox autorizado (${tx.orden_compra}).` });
-                await cargar();
-              } catch (e) { setErr(e.message); }
-            }}>Pagar en línea (Sandbox)</button>}
+            {api.operar && c.deuda > 0 && pasarela?.habilitada && <div className="fila-form" style={{ marginTop: "0.75rem" }}>
+              {pasarela.proveedores?.length > 1 && <label>Medio de pago<select value={provActual} onChange={(e) => setProvPago(e.target.value)}>{pasarela.proveedores.map((p) => <option key={p} value={p}>{ETIQUETAS_PASARELA[p] || p}</option>)}</select></label>}
+              <button type="button" className="btn" disabled={pagando} onClick={pagarEnLinea}>
+                {provActual === "sandbox" ? "Pagar en línea (Sandbox)" : "Pagar en línea"}
+              </button>
+            </div>}
           <p className="nota">Al transferir, escriba el código <code>{d.unidad.codigo_cobro}</code> en el comentario para que se asigne solo.</p>
         </section>
 
@@ -190,6 +343,9 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
             <ul className="items">{d.comunicados.map((m) => (
               <li key={m.id}><div className="items-cab"><b>{m.fijado ? <Icono n="fijar" titulo="Fijado" /> : null} {m.titulo}</b><time>{fh(m.publicado_at)}</time></div><p>{m.cuerpo}</p></li>))}</ul>)}
         </section>
+
+        {!embebido && api.operar && <VisitasRecurrentes api={api} unidadId={unidadId} />}
+        {!embebido && api.operar && <MiPerfil api={api} onSalir={onSalir} />}
     </>
   );
   if (embebido) return <div className="seccion-vista mi-depto">{contenido}</div>;

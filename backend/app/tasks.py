@@ -39,8 +39,13 @@ def automatizaciones():
     resultado = {}
     for eid in ids:
         with SessionLocal() as db:
-            resultado[eid] = ejecutar(db, eid)
-            db.commit()
+            try:
+                resultado[eid] = ejecutar(db, eid)
+                db.commit()
+            except Exception:
+                db.rollback()
+                log.exception("Error ejecutando automatizaciones en %s", eid)
+                resultado[eid] = {"error": True}
     return resultado
 
 
@@ -70,12 +75,15 @@ def enviar_gastos_comunes(edificio_id: str, periodo: str) -> int:
     n = 0
     with SessionLocal() as db:
         ed = db.get(Edificio, edificio_id)
+        if not ed or not ed.activo:
+            return 0
         for u in db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id)):
             cargos = db.execute(select(func.sum(Cargo.monto), func.max(Cargo.vencimiento)).where(
                 Cargo.unidad_id == u.id, Cargo.periodo == periodo)).one()
             if not cargos[0]:
                 continue
-            for r in db.scalars(select(Residente).where(Residente.unidad_id == u.id, Residente.email != "")):
+            for r in db.scalars(select(Residente).where(Residente.unidad_id == u.id, Residente.email != "",
+                                                        Residente.activo.is_(True))):
                 html = email.render(email.PLANTILLA_GASTO_COMUN, edificio=ed.nombre, periodo=periodo,
                                     nombre=r.nombre, unidad=u.numero, monto=f"${float(cargos[0]):,.0f}",
                                     vencimiento=cargos[1], codigo_cobro=u.codigo_cobro)
@@ -90,6 +98,8 @@ def enviar_circular(edificio_id: str, asunto: str, cuerpo_html: str) -> int:
     n = 0
     with SessionLocal() as db:
         ed = db.get(Edificio, edificio_id)
+        if not ed or not ed.activo:
+            return 0
         for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id,
                                                     Residente.email != "", Residente.activo.is_(True))):
             html = email.render(email.PLANTILLA_CIRCULAR, edificio=ed.nombre, asunto=asunto,

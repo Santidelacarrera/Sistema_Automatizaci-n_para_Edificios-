@@ -1,8 +1,11 @@
 """Mantenimiento, proveedores y notificaciones. Autorización por tenant y recurso."""
+from datetime import date as dt_date, timedelta
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import utcnow
@@ -13,9 +16,11 @@ from ..operations_models import (ComentarioIncidencia, Incidencia, Notificacion,
 from ..operation_schemas import (ActivoIn, ComentarioIn, IncidenciaIn, IncidenciaPatch, OrdenEstado,
                                  OrdenIn, PlanIn, ProveedorIn)
 from ..security import Principal, current_user, require_roles, tenant_of
+from ..services import access
+from ..services.cache import cache_invalidate
 from ..services.notifications import administradores, notificar
 from ..services.transactions import bloquear_edificio
-from ..validacion import rut_normalizar, rut_valido
+from ..validacion import email_valido, rut_normalizar, rut_valido, telefono_normalizar, telefono_valido
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["operaciones"])
 User = Annotated[Principal, Depends(current_user)]
@@ -38,6 +43,15 @@ def recurso(db, model, eid, rid):
     if obj is None:
         raise HTTPException(404, "Recurso no existe en este edificio")
     return obj
+
+
+def _int_val(val, nombre: str) -> int:
+    if isinstance(val, bool) or val is None or (isinstance(val, str) and not val.strip()):
+        raise HTTPException(422, f"{nombre} inválido")
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        raise HTTPException(422, f"{nombre} inválido") from None
 
 
 def auditar(db, user, eid, tipo, recurso_id, **datos):
@@ -162,6 +176,7 @@ def crear_incidencia(edificio_id: str, body: IncidenciaIn, user: User, db: Sessi
     notificar(db, edificio_id, administradores(db, edificio_id), f"Incidencia {inc.prioridad}",
               inc.titulo, clave=f"incidencia:{inc.id}:creada")
     db.commit()
+    cache_invalidate(f"dash:{edificio_id}")
     return ficha(inc, INC_CAMPOS)
 
 
@@ -192,7 +207,7 @@ def detalle_incidencia(edificio_id: str, incidencia_id: int, user: User, db: Ses
     orden = db.scalar(select(OrdenTrabajo).where(OrdenTrabajo.incidencia_id == inc.id,
                                                 OrdenTrabajo.edificio_id == edificio_id))
     return {**ficha(inc, INC_CAMPOS), "comentarios": [ficha(c, "id autor_id texto creado") for c in comentarios],
-            "historial": [{"tipo": e.tipo, "creado": e.creado, **e.payload} for e in historial
+            "historial": [{"tipo": e.tipo, "creado": e.creado.isoformat() + "Z", **e.payload} for e in historial
                           if e.payload.get("recurso_id") == inc.id],
             "orden": ficha(orden, ORD_CAMPOS) if orden and user.rol != Rol.residente else None}
 
@@ -233,6 +248,7 @@ def actualizar_incidencia(edificio_id: str, incidencia_id: int, body: Incidencia
     notificar(db, edificio_id, destinatarios, "Incidencia actualizada", f"{inc.titulo}: {inc.estado}",
               clave=f"incidencia:{inc.id}:v{inc.version}")
     db.commit()
+    cache_invalidate(f"dash:{edificio_id}")
     return ficha(inc, INC_CAMPOS)
 
 
@@ -265,6 +281,7 @@ def crear_orden(edificio_id: str, incidencia_id: int, body: OrdenIn, user: Admin
     db.flush()
     auditar(db, user, edificio_id, "incidencia.orden_creada", inc.id, orden_id=o.id)
     db.commit()
+    cache_invalidate(f"dash:{edificio_id}")
     return ficha(o, ORD_CAMPOS)
 
 
@@ -285,6 +302,7 @@ def estado_orden(edificio_id: str, orden_id: int, body: OrdenEstado, user: Admin
     auditar(db, user, edificio_id, "incidencia.orden_actualizada", o.incidencia_id,
             orden_id=o.id, estado=o.estado)
     db.commit()
+    cache_invalidate(f"dash:{edificio_id}")
     return ficha(o, ORD_CAMPOS)
 
 
@@ -341,11 +359,18 @@ def crear_personal(edificio_id: str, body: dict, user: Admin, db: Session = Depe
     cargo = str(body.get("cargo") or "conserje").strip()
     if len(nombre) < 2 or not cargo:
         raise HTTPException(422, "Nombre y cargo son obligatorios")
+    telefono_raw = str(body.get("telefono") or "").strip()
+    if telefono_raw and not telefono_valido(telefono_raw):
+        raise HTTPException(422, "Teléfono inválido: entre 8 y 15 dígitos")
+    telefono = telefono_normalizar(telefono_raw) if telefono_raw else ""
+    email = str(body.get("email") or "").strip()
+    if email and not email_valido(email):
+        raise HTTPException(422, "Correo inválido")
     t = TrabajadorEdificio(
         edificio_id=edificio_id, nombre=nombre[:120], rut=rut, cargo=cargo[:60],
         turno=str(body.get("turno") or "diurno")[:80],
-        telefono=str(body.get("telefono") or "")[:20],
-        email=str(body.get("email") or "")[:160],
+        telefono=telefono[:20],
+        email=email[:160],
     )
     db.add(t)
     db.flush()
@@ -365,19 +390,32 @@ def listar_asistencia_personal(edificio_id: str, user: Admin, db: Session = Depe
 
 @router.post("/personal/asistencia", status_code=201)
 def registrar_asistencia_personal(edificio_id: str, body: dict, user: Admin, db: Session = Depends(get_db)):
-    from datetime import date as dt_date
     from ..operations_models import AsistenciaPersonal, TrabajadorEdificio
     edificio(db, user, edificio_id, True)
-    tid = int(body.get("trabajador_id") or 0)
+    try:
+        tid_raw = body.get("trabajador_id")
+        if isinstance(tid_raw, bool) or tid_raw is None:
+            raise ValueError
+        tid = int(tid_raw)
+    except (ValueError, TypeError):
+        raise HTTPException(422, "trabajador_id inválido") from None
     recurso(db, TrabajadorEdificio, edificio_id, tid)
     tipo = str(body.get("tipo") or "asistencia")
     if tipo not in ("asistencia", "turno_extra", "permiso", "licencia", "inasistencia"):
         raise HTTPException(422, "Tipo de registro inválido")
-    fecha = dt_date.fromisoformat(body["fecha"]) if body.get("fecha") else utcnow().date()
+    try:
+        fecha = dt_date.fromisoformat(str(body["fecha"])) if body.get("fecha") else utcnow().date()
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Fecha inválida (use YYYY-MM-DD)") from None
+    re_hhmm = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+    entrada = str(body.get("entrada") or "").strip()
+    salida = str(body.get("salida") or "").strip()
+    if (entrada and not re_hhmm.match(entrada)) or (salida and not re_hhmm.match(salida)):
+        raise HTTPException(422, "Hora de entrada/salida inválida (use HH:MM)")
     a = AsistenciaPersonal(
         edificio_id=edificio_id, trabajador_id=tid, fecha=fecha, tipo=tipo,
-        entrada=str(body.get("entrada") or "")[:10],
-        salida=str(body.get("salida") or "")[:10],
+        entrada=entrada[:10],
+        salida=salida[:10],
         observacion=str(body.get("observacion") or "")[:300],
         registrado_por=user.residente_id,
     )
@@ -396,8 +434,13 @@ def listar_registros_comunidad(edificio_id: str, user: User, categoria: str | No
     q = select(RegistroComunidad).where(RegistroComunidad.edificio_id == edificio_id)
     if user.rol == Rol.residente:
         yo = db.get(Residente, user.residente_id)
-        q = q.where((RegistroComunidad.unidad_id == yo.unidad_id) | (RegistroComunidad.unidad_id.is_(None)))
-    elif unidad_id is not None:
+        q = q.where(
+            (RegistroComunidad.unidad_id == yo.unidad_id)
+            | ((RegistroComunidad.unidad_id.is_(None)) & (RegistroComunidad.categoria.in_(("bien_comun", "comite"))))
+        )
+    elif user.rol == Rol.conserje:
+        q = q.where(RegistroComunidad.categoria.not_in(["copropietario", "arrendatario"]))
+    if user.rol != Rol.residente and unidad_id is not None:
         q = q.where(RegistroComunidad.unidad_id == unidad_id)
     if categoria:
         q = q.where(RegistroComunidad.categoria == categoria)
@@ -407,7 +450,6 @@ def listar_registros_comunidad(edificio_id: str, user: User, categoria: str | No
 
 @router.post("/registros-comunidad", status_code=201)
 def crear_registro_comunidad(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
-    from datetime import date as dt_date
     from ..operations_models import RegistroComunidad
     edificio(db, user, edificio_id, True)
     cat = str(body.get("categoria") or "").strip()
@@ -415,13 +457,21 @@ def crear_registro_comunidad(edificio_id: str, body: dict, user: User, db: Sessi
     if cat not in permitidas:
         raise HTTPException(422, f"Categoría inválida. Use una de: {', '.join(permitidas)}")
     uid = body.get("unidad_id")
-    if user.rol == Rol.residente:
+    if user.rol in (Rol.residente, Rol.conserje):
         if cat not in ("contacto_emergencia", "mascota"):
-            raise HTTPException(403, "El residente sólo puede registrar mascotas o contactos de emergencia de su unidad")
+            raise HTTPException(403, "Solo administración puede registrar esta categoría comunitaria")
         yo = db.get(Residente, user.residente_id)
         uid = yo.unidad_id
-    elif uid is not None:
-        recurso(db, Unidad, edificio_id, int(uid))
+    elif uid is not None and uid != "":
+        try:
+            if isinstance(uid, bool):
+                raise ValueError
+            uid = int(uid)
+        except (ValueError, TypeError):
+            raise HTTPException(422, "unidad_id inválido") from None
+        recurso(db, Unidad, edificio_id, uid)
+    else:
+        uid = None
     titulo = str(body.get("titulo") or "").strip()
     if len(titulo) < 2:
         raise HTTPException(422, "El título o nombre es obligatorio")
@@ -430,6 +480,11 @@ def crear_registro_comunidad(edificio_id: str, body: dict, user: User, db: Sessi
         if not rut_valido(rut_str):
             raise HTTPException(422, "RUT inválido")
         rut_str = rut_normalizar(rut_str)
+    try:
+        desde_dt = dt_date.fromisoformat(str(body["desde"])) if body.get("desde") else None
+        hasta_dt = dt_date.fromisoformat(str(body["hasta"])) if body.get("hasta") else None
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Fechas desde/hasta inválidas (use YYYY-MM-DD)") from None
     reg = RegistroComunidad(
         edificio_id=edificio_id,
         unidad_id=int(uid) if uid is not None else None,
@@ -438,8 +493,8 @@ def crear_registro_comunidad(edificio_id: str, body: dict, user: User, db: Sessi
         rut=rut_str,
         contacto=str(body.get("contacto") or "")[:160],
         detalle=str(body.get("detalle") or "")[:500],
-        desde=dt_date.fromisoformat(body["desde"]) if body.get("desde") else None,
-        hasta=dt_date.fromisoformat(body["hasta"]) if body.get("hasta") else None,
+        desde=desde_dt,
+        hasta=hasta_dt,
     )
     db.add(reg)
     db.flush()
@@ -462,34 +517,61 @@ def listar_visitas_recurrentes(edificio_id: str, user: User, db: Session = Depen
 
 @router.post("/visitas-recurrentes", status_code=201)
 def crear_visita_recurrente(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
-    from datetime import date as dt_date, timedelta
     from ..config import hoy_local
     from ..operations_models import VisitaRecurrente
     edificio(db, user, edificio_id, True)
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Solo residentes o administración pueden gestionar visitas recurrentes")
     uid = body.get("unidad_id")
     if user.rol == Rol.residente:
         yo = db.get(Residente, user.residente_id)
         uid = yo.unidad_id
-    elif uid is None:
+    elif uid is None or isinstance(uid, bool):
         raise HTTPException(422, "unidad_id requerido")
-    recurso(db, Unidad, edificio_id, int(uid))
+    try:
+        uid_int = int(uid)
+    except (ValueError, TypeError):
+        raise HTTPException(422, "unidad_id inválido") from None
+    recurso(db, Unidad, edificio_id, uid_int)
     nombre = str(body.get("nombre_visita") or "").strip()
     if len(nombre) < 2:
         raise HTTPException(422, "Nombre de visita inválido")
     raw_dias = body.get("dias_semana", [0, 1, 2, 3, 4])
-    if isinstance(raw_dias, str):
-        dias = [int(x.strip()) for x in raw_dias.split(",") if x.strip().isdigit()]
-    else:
-        dias = [int(x) for x in raw_dias]
-    vigente = dt_date.fromisoformat(body["vigente_hasta"]) if body.get("vigente_hasta") else (hoy_local() + timedelta(days=90))
+    try:
+        if isinstance(raw_dias, str):
+            dias_iter = [int(x.strip()) for x in raw_dias.split(",") if x.strip()]
+        elif isinstance(raw_dias, list):
+            dias_iter = [int(x) for x in raw_dias if not isinstance(x, bool)]
+            if len(dias_iter) != len(raw_dias):
+                raise ValueError
+        else:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise HTTPException(422, "dias_semana inválido (use valores 0 a 6)") from None
+    dias = sorted({d for d in dias_iter if 0 <= d <= 6})
+    if not dias or len(dias) != len(set(dias_iter)):
+        raise HTTPException(422, "dias_semana debe contener días válidos (0 a 6)")
+    hora_desde = str(body.get("hora_desde") or "08:00").strip()
+    hora_hasta = str(body.get("hora_hasta") or "20:00").strip()
+    re_hhmm = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+    if not re_hhmm.match(hora_desde) or not re_hhmm.match(hora_hasta) or hora_desde >= hora_hasta:
+        raise HTTPException(422, "Horario inválido (use HH:MM con hora_desde < hora_hasta)")
+    patente_raw = str(body.get("patente") or "").strip()
+    patente = access.normalizar_patente(patente_raw) if patente_raw else ""
+    if patente and not (5 <= len(patente) <= 7):
+        raise HTTPException(422, "Patente inválida (5 a 7 caracteres alfanuméricos)")
+    try:
+        vigente = dt_date.fromisoformat(str(body["vigente_hasta"])) if body.get("vigente_hasta") else (hoy_local() + timedelta(days=90))
+    except (ValueError, TypeError):
+        raise HTTPException(422, "vigente_hasta inválida (use YYYY-MM-DD)") from None
     v = VisitaRecurrente(
         edificio_id=edificio_id,
-        unidad_id=int(uid),
+        unidad_id=uid_int,
         nombre_visita=nombre[:120],
-        patente=str(body.get("patente") or "").strip()[:12],
+        patente=patente,
         dias_semana=dias,
-        hora_desde=str(body.get("hora_desde") or "08:00")[:5],
-        hora_hasta=str(body.get("hora_hasta") or "20:00")[:5],
+        hora_desde=hora_desde,
+        hora_hasta=hora_hasta,
         vigente_hasta=vigente,
     )
     db.add(v)
@@ -503,6 +585,8 @@ def crear_visita_recurrente(edificio_id: str, body: dict, user: User, db: Sessio
 def desactivar_visita_recurrente(edificio_id: str, visita_id: int, user: User, db: Session = Depends(get_db)):
     from ..operations_models import VisitaRecurrente
     edificio(db, user, edificio_id, True)
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Solo residentes o administración pueden gestionar visitas recurrentes")
     v = recurso(db, VisitaRecurrente, edificio_id, visita_id)
     if user.rol == Rol.residente:
         yo = db.get(Residente, user.residente_id)
@@ -514,12 +598,44 @@ def desactivar_visita_recurrente(edificio_id: str, visita_id: int, user: User, d
     return {"id": v.id, "activa": False}
 
 
+def _magic_valido_mime(mime: str, raw: bytes) -> bool:
+    cabeceras = {
+        "image/png": (b"\x89PNG\r\n\x1a\n",),
+        "image/jpeg": (b"\xff\xd8\xff",),
+        "application/pdf": (b"%PDF-",),
+    }
+    prefijos = cabeceras.get(mime)
+    return bool(prefijos and any(raw.startswith(p) for p in prefijos))
+
+
+def _verificar_acceso_adjunto(db: Session, edificio_id: str, entidad: str, entidad_id: int, user: Principal,
+                              escritura: bool = False) -> None:
+    from ..models import Encomienda, Visita
+    if entidad == "incidencia":
+        inc = recurso(db, Incidencia, edificio_id, entidad_id)
+        if user.rol == Rol.residente:
+            yo = db.get(Residente, user.residente_id)
+            if not yo or inc.unidad_id != yo.unidad_id:
+                raise HTTPException(403, "No tiene acceso a adjuntos de otra unidad")
+        return
+    if entidad in ("porteria_visita", "porteria_encomienda"):
+        if escritura and user.rol == Rol.residente:
+            raise HTTPException(403, "Solo conserjería o administración puede adjuntar fotografías de portería")
+        if user.rol == Rol.residente:
+            yo = db.get(Residente, user.residente_id)
+            modelo = Visita if entidad == "porteria_visita" else Encomienda
+            reg = db.scalar(select(modelo).where(modelo.id == entidad_id, modelo.edificio_id == edificio_id))
+            if not yo or not reg or reg.unidad_id != yo.unidad_id:
+                raise HTTPException(403, "No tiene acceso a adjuntos de otra unidad")
+
+
 @router.get("/adjuntos/{entidad}/{entidad_id}")
 def listar_adjuntos(edificio_id: str, entidad: str, entidad_id: int, user: User, db: Session = Depends(get_db)):
     from ..operations_models import AdjuntoOperacion
     edificio(db, user, edificio_id)
     if entidad not in ("incidencia", "porteria_visita", "porteria_encomienda"):
         raise HTTPException(422, "Entidad inválida")
+    _verificar_acceso_adjunto(db, edificio_id, entidad, entidad_id, user, escritura=False)
     rows = db.scalars(select(AdjuntoOperacion).where(
         AdjuntoOperacion.edificio_id == edificio_id,
         AdjuntoOperacion.entidad == entidad,
@@ -537,9 +653,8 @@ def subir_adjunto(edificio_id: str, entidad: str, entidad_id: int, body: dict, u
     edificio(db, user, edificio_id, True)
     if entidad not in ("incidencia", "porteria_visita", "porteria_encomienda"):
         raise HTTPException(422, "Entidad inválida")
+    _verificar_acceso_adjunto(db, edificio_id, entidad, entidad_id, user, escritura=True)
     if entidad in ("porteria_visita", "porteria_encomienda"):
-        if user.rol == Rol.residente:
-            raise HTTPException(403, "Solo conserjería o administración puede adjuntar fotografías de portería")
         if not body.get("autorizacion_residente", False):
             raise HTTPException(422, "Se requiere autorización explícita para almacenar fotografías en portería")
     mime = str(body.get("mime_type") or "").strip().lower()
@@ -552,6 +667,8 @@ def subir_adjunto(edificio_id: str, entidad: str, entidad_id: int, body: dict, u
         raise HTTPException(422, "Contenido base64 inválido")
     if len(raw) == 0 or len(raw) > 2 * 1024 * 1024:
         raise HTTPException(422, "El adjunto debe medir entre 1 byte y 2 MiB")
+    if not _magic_valido_mime(mime, raw):
+        raise HTTPException(422, "El contenido del archivo no coincide con el tipo declarado")
     nombre = str(body.get("nombre_archivo") or "adjunto")[:140]
     adj = AdjuntoOperacion(
         edificio_id=edificio_id,
@@ -607,10 +724,15 @@ def enviar_notificacion_externa(edificio_id: str, body: dict, user: Admin, db: S
         raise HTTPException(422, "Canal debe ser 'push' o 'sms'")
     if not mensaje:
         raise HTTPException(422, "Mensaje requerido")
+    rid = None
+    res_obj = None
+    if residente_id is not None and residente_id != "":
+        rid = _int_val(residente_id, "residente_id")
+        res_obj = recurso(db, Residente, edificio_id, rid)
     if canal == "push":
         q = select(SuscripcionPush).where(SuscripcionPush.edificio_id == edificio_id)
-        if residente_id is not None:
-            q = q.where(SuscripcionPush.residente_id == int(residente_id))
+        if rid is not None:
+            q = q.where(SuscripcionPush.residente_id == rid)
         tokens = [s.endpoint for s in db.scalars(q).all()]
         resultados = [
             r.a_dict()
@@ -618,9 +740,8 @@ def enviar_notificacion_externa(edificio_id: str, body: dict, user: Admin, db: S
         ]
         return {"canal": "push", "destinatarios": len(tokens), "resultados": resultados}
     telefono = str(body.get("telefono") or "").strip()
-    if not telefono and residente_id is not None:
-        res = db.get(Residente, int(residente_id))
-        telefono = res.telefono if res else ""
+    if not telefono and res_obj is not None:
+        telefono = res_obj.telefono or ""
     if not telefono:
         raise HTTPException(422, "Teléfono o residente_id con teléfono requerido para SMS")
     return enviar_sms(telefono, mensaje).a_dict()
@@ -660,12 +781,10 @@ def aprobar_presupuesto_asamblea(edificio_id: str, presupuesto_id: int, body: di
     from ..operations_models import Asamblea, PresupuestoRubro
     edificio(db, user, edificio_id, True)
     p = recurso(db, PresupuestoRubro, edificio_id, presupuesto_id)
-    asamblea_id = body.get("asamblea_id")
-    if not asamblea_id:
-        raise HTTPException(422, "asamblea_id requerido")
-    recurso(db, Asamblea, edificio_id, int(asamblea_id))
-    p.aprobado_asamblea_id = int(asamblea_id)
-    auditar(db, user, edificio_id, "presupuesto.aprobado_asamblea", p.id, asamblea_id=int(asamblea_id))
+    asamblea_id = _int_val(body.get("asamblea_id"), "asamblea_id")
+    recurso(db, Asamblea, edificio_id, asamblea_id)
+    p.aprobado_asamblea_id = asamblea_id
+    auditar(db, user, edificio_id, "presupuesto.aprobado_asamblea", p.id, asamblea_id=asamblea_id)
     db.commit()
     return {"id": p.id, "categoria": p.categoria, "periodo": p.periodo, "aprobado_asamblea_id": p.aprobado_asamblea_id}
 
@@ -708,10 +827,7 @@ def responder_encuesta(edificio_id: str, encuesta_id: int, body: dict, user: Use
     e = recurso(db, EncuestaComunidad, edificio_id, encuesta_id)
     if not e.activa:
         raise HTTPException(409, "Encuesta cerrada")
-    try:
-        puntaje = int(body.get("puntaje"))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "Puntaje entero requerido (1 a 5)")
+    puntaje = _int_val(body.get("puntaje"), "puntaje")
     if puntaje < 1 or puntaje > 5:
         raise HTTPException(422, "El puntaje debe estar entre 1 y 5")
     previa = db.scalar(select(RespuestaEncuesta).where(
@@ -723,7 +839,11 @@ def responder_encuesta(edificio_id: str, encuesta_id: int, body: dict, user: Use
         puntaje=puntaje, comentario=str(body.get("comentario") or "")[:400],
     )
     db.add(r)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Ya respondiste esta encuesta") from None
     return {"id": r.id, "encuesta_id": e.id, "puntaje": r.puntaje}
 
 
@@ -754,16 +874,18 @@ def registrar_ingreso_porteria(edificio_id: str, body: dict, user: Staff, db: Se
     nombre = str(body.get("nombre") or "").strip()
     if len(nombre) < 2:
         raise HTTPException(422, "Nombre requerido")
-    uid = body.get("unidad_id")
-    if uid is not None:
-        recurso(db, Unidad, edificio_id, int(uid))
+    uid_raw = body.get("unidad_id")
+    uid_int = None
+    if uid_raw is not None and uid_raw != "":
+        uid_int = _int_val(uid_raw, "unidad_id")
+        recurso(db, Unidad, edificio_id, uid_int)
     reg = RegistroPorteria(
         edificio_id=edificio_id,
         tipo=tipo,
         nombre=nombre[:120],
         empresa=str(body.get("empresa") or "").strip()[:120],
         rut=str(body.get("rut") or "").strip()[:20],
-        unidad_id=int(uid) if uid is not None else None,
+        unidad_id=uid_int,
         motivo=str(body.get("motivo") or "").strip()[:200],
         registrado_por=user.residente_id,
     )
@@ -830,27 +952,30 @@ def listar_cotizaciones(edificio_id: str, user: Admin, incidencia_id: int | None
 @router.post("/cotizaciones", status_code=201)
 def crear_cotizacion(edificio_id: str, body: dict, user: Admin, db: Session = Depends(get_db)):
     """Registra una cotización de proveedor para comparar antes de emitir orden de trabajo (16.05)."""
-    from decimal import Decimal
+    from decimal import Decimal, InvalidOperation
     from ..operations_models import CotizacionProveedor
     edificio(db, user, edificio_id, True)
-    inc_id = body.get("incidencia_id")
-    prov_id = body.get("proveedor_id")
-    if not inc_id or not prov_id:
-        raise HTTPException(422, "incidencia_id y proveedor_id requeridos")
-    recurso(db, Incidencia, edificio_id, int(inc_id))
-    recurso(db, Proveedor, edificio_id, int(prov_id))
-    try:
-        monto = Decimal(str(body.get("monto", 0)))
-    except Exception:
+    inc_id = _int_val(body.get("incidencia_id"), "incidencia_id")
+    prov_id = _int_val(body.get("proveedor_id"), "proveedor_id")
+    recurso(db, Incidencia, edificio_id, inc_id)
+    recurso(db, Proveedor, edificio_id, prov_id)
+    monto_raw = body.get("monto")
+    if monto_raw is None or isinstance(monto_raw, bool):
         raise HTTPException(422, "Monto inválido")
-    if monto <= 0:
+    try:
+        monto = Decimal(str(monto_raw).strip())
+    except (InvalidOperation, ValueError):
+        raise HTTPException(422, "Monto inválido") from None
+    if not monto.is_finite() or monto <= 0 or monto > Decimal("999999999999"):
         raise HTTPException(422, "El monto de cotización debe ser mayor a 0")
+    plazo_raw = body.get("plazo_dias")
+    plazo = 7 if plazo_raw is None or plazo_raw == "" else _int_val(plazo_raw, "plazo_dias")
     c = CotizacionProveedor(
         edificio_id=edificio_id,
-        incidencia_id=int(inc_id),
-        proveedor_id=int(prov_id),
-        monto=monto,
-        plazo_dias=max(1, int(body.get("plazo_dias") or 7)),
+        incidencia_id=inc_id,
+        proveedor_id=prov_id,
+        monto=monto.quantize(Decimal("0.01")),
+        plazo_dias=max(1, plazo),
         detalle=str(body.get("detalle") or "")[:400],
     )
     db.add(c)
@@ -883,8 +1008,10 @@ def listar_reglamentos(edificio_id: str, user: User, db: Session = Depends(get_d
     """Lista los reglamentos internos de la comunidad (04.14)."""
     from ..operations_models import ReglamentoInterno
     edificio(db, user, edificio_id)
-    rows = db.scalars(select(ReglamentoInterno).where(ReglamentoInterno.edificio_id == edificio_id)
-                      .order_by(ReglamentoInterno.id.desc())).all()
+    q = select(ReglamentoInterno).where(ReglamentoInterno.edificio_id == edificio_id)
+    if user.rol not in (Rol.admin, Rol.superadmin):
+        q = q.where(ReglamentoInterno.vigente.is_(True))
+    rows = db.scalars(q.order_by(ReglamentoInterno.id.desc())).all()
     return [ficha(r, "id titulo version contenido vigente creado_por creado") for r in rows]
 
 

@@ -1,4 +1,5 @@
 """Genera el SQL completo de inicialización con esquema real + 4 edificios preconfigurados."""
+import argparse
 import os
 import secrets
 import sys
@@ -48,20 +49,26 @@ DEPARTAMENTOS = ["101", "102", "103", "104", "201", "202", "203", "204"]
 COEF = round(1.0 / len(DEPARTAMENTOS), 6)
 
 
-def main():
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Genera supabase_setup_4_edificios.sql desde supabase_schema.sql.")
+    p.add_argument("--destruir-esquema", action="store_true",
+                   help="Incluye DROP SCHEMA public CASCADE (solo para bases vacías de laboratorio).")
+    args = p.parse_args(argv)
+
     raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     schema_path = os.path.join(raiz, "supabase_schema.sql")
     with open(schema_path, "r", encoding="utf-8") as f:
-        schema_sql = f.read()
+        schema_sql = f.read().lstrip("\ufeff")
 
     lines = []
     lines.append("-- ==========================================================================")
     lines.append("-- ESQUEMA COMPLETO Y DATOS INICIALES PARA 4 EDIFICIOS")
-    lines.append("-- Generado automáticamente por Antigravity")
+    lines.append("-- Generado automáticamente desde migraciones Alembic (hasta head actual)")
     lines.append("-- ==========================================================================\n")
-    lines.append("-- Limpieza preventiva de esquema previo en Supabase para evitar conflictos:")
-    lines.append("DROP SCHEMA IF EXISTS public CASCADE;")
-    lines.append("CREATE SCHEMA public;\n")
+    if args.destruir_esquema:
+        lines.append("-- Limpieza preventiva de esquema previo en Supabase (--destruir-esquema):")
+        lines.append("DROP SCHEMA IF EXISTS public CASCADE;")
+        lines.append("CREATE SCHEMA public;\n")
     lines.append(schema_sql.strip())
     lines.append("\n\n-- ==========================================================================")
     lines.append("-- SEMILLA DE 4 EDIFICIOS CON DEPARTAMENTOS Y ADMINISTRADORES")

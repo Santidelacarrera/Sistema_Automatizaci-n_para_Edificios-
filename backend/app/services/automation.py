@@ -61,8 +61,9 @@ def ejecutar(db, edificio_id, hoy=None):
         db.flush()
         p.ultima_incidencia_id = inc.id
         # No generar miles de atrasos: una incidencia agrupa el atraso y la próxima queda en el futuro.
-        saltos = (hoy - p.proxima_fecha).days // p.intervalo_dias + 1
-        p.proxima_fecha += timedelta(days=saltos * p.intervalo_dias)
+        intervalo = max(1, p.intervalo_dias)
+        saltos = (hoy - p.proxima_fecha).days // intervalo + 1
+        p.proxima_fecha += timedelta(days=saltos * intervalo)
         avisar([r], "Mantenimiento programado", p.titulo, f"plan:{p.id}:inc:{inc.id}")
         creadas += 1
         db.add(Evento(edificio_id=edificio_id, tipo="incidencia.programada", payload={"recurso_id": inc.id, "plan_id": p.id}))
@@ -70,11 +71,15 @@ def ejecutar(db, edificio_id, hoy=None):
                           Incidencia.estado.not_in(["resuelta", "cerrada"]))
                           .order_by(Incidencia.id).limit(500)):
         if inc.prioridad == "critica" or (inc.vencimiento and inc.vencimiento < hoy):
+            escalado = False
             if inc.vencimiento and inc.vencimiento < hoy and inc.prioridad == "alta":
                 inc.prioridad = "critica"
+                escalado = True
+            antes = alertas
             avisar(admins, "Incidencia requiere atención", inc.titulo, f"inc:{inc.id}:escalar:{hoy}")
-            db.add(Evento(edificio_id=edificio_id, tipo="incidencia.escalada",
-                          payload={"recurso_id": inc.id, "prioridad": inc.prioridad}))
+            if escalado or alertas > antes:
+                db.add(Evento(edificio_id=edificio_id, tipo="incidencia.escalada",
+                              payload={"recurso_id": inc.id, "prioridad": inc.prioridad}))
     dias = cfg.contratos_dias if cfg else 30
     for model, campo, prefijo in ((Proveedor, Proveedor.contrato_hasta, "contrato"), (Documento, Documento.vence, "documento")):
         for obj in db.scalars(select(model).where(model.edificio_id == edificio_id, campo >= hoy,
@@ -84,9 +89,12 @@ def ejecutar(db, edificio_id, hoy=None):
     if cfg and cfg.recordatorios_pago:
         uids = db.scalars(select(Cargo.unidad_id).where(Cargo.edificio_id == edificio_id,
                           Cargo.saldo > 0, Cargo.vencimiento < hoy).distinct()).all()
-        for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id, Residente.unidad_id.in_(uids))):
-            avisar([r], "Gastos comunes pendientes", "Tiene cargos vencidos. Consulte su estado de cuenta.",
-                   f"deuda:{r.unidad_id}:{hoy}")
+        if uids:
+            for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id,
+                                                        Residente.unidad_id.in_(uids),
+                                                        Residente.activo.is_(True))):
+                avisar([r], "Gastos comunes pendientes", "Tiene cargos vencidos. Consulte su estado de cuenta.",
+                       f"deuda:{r.unidad_id}:{hoy}")
     db.add(Evento(edificio_id=edificio_id, tipo="automatizacion.ejecutada", payload={"creadas": creadas, "alertas": alertas}))
     db.flush()
     return {"creadas": creadas, "alertas": alertas, "desactivada": False}

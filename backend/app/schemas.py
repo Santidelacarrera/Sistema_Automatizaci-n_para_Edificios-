@@ -230,4 +230,5 @@ class InteresesIn(BaseModel):
 
 class EspacioPatch(BaseModel):
     tarifa: float | None = Field(None, ge=0)
+    garantia: float | None = Field(None, ge=0)
     aforo: int | None = Field(None, ge=0, le=1000)

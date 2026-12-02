@@ -120,12 +120,13 @@ def main():
     log("listo: lector=%s punto=%s direccion=%s simulado=%s" % (
         lector.nombre, config.PUNTO, config.DIRECCION, config.SIMULAR))
     ultimo, ultimo_ms = None, 0
-    proximo_chequeo = 0
+    ultimo_chequeo = None
     while True:
         if wdt:
             wdt.feed()
-        if nic is not None and time.ticks_ms() >= proximo_chequeo:
-            proximo_chequeo = time.ticks_ms() + 5000
+        ahora_chk = time.ticks_ms()
+        if nic is not None and (ultimo_chequeo is None or time.ticks_diff(ahora_chk, ultimo_chequeo) >= 5000):
+            ultimo_chequeo = ahora_chk
             if not nic.isconnected():
                 reconectar(nic)
         lectura = lector.leer()

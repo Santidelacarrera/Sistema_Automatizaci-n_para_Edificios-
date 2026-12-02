@@ -84,11 +84,22 @@ def solicitar_recuperacion(body: dict, request: Request, db: Session = Depends(g
     correo = str(body.get("email") or "").strip().lower()
     if not edificio_id or not correo:
         raise HTTPException(422, "Indique edificio y correo")
+    ip = _ip(request)
+    clave_rec = f"rec_sol:{edificio_id.lower()}|{correo}"[:220]
+    espera = _bloqueado(db, clave_rec, ip)
+    if espera:
+        raise HTTPException(429, f"Demasiadas solicitudes de recuperación. Intente de nuevo en {espera} minuto(s).",
+                            headers={"Retry-After": str(espera * 60)})
+    db.add(IntentoLogin(clave=clave_rec, ip=ip, exitoso=False))
     r = db.scalar(select(Residente).where(
         Residente.edificio_id == edificio_id,
         func.lower(Residente.email) == correo,
         Residente.activo.is_(True),
     ))
+    if r and r.rol != Rol.superadmin:
+        ed = db.get(Edificio, r.edificio_id)
+        if not ed or not ed.activo:
+            r = None
     token_claro = None
     if r:
         token_claro = secrets.token_urlsafe(24)
@@ -104,7 +115,20 @@ def solicitar_recuperacion(body: dict, request: Request, db: Session = Depends(g
             texto=f"Código temporal de recuperación (expira en 15 min): {token_claro}",
             estado="pendiente",
         ))
-        db.commit()
+    db.commit()
+    if r:
+        from ..services import email as svc_email
+        if svc_email.configurado():
+            try:
+                if settings.celery_eager:
+                    from ..services import notifications
+                    notifications.procesar(db)
+                    db.commit()
+                else:
+                    from ..tasks import entregar_outbox
+                    entregar_outbox.delay()
+            except Exception:
+                pass
     resp = {"mensaje": "Si la cuenta existe y está activa, se envió una instrucción de recuperación."}
     if settings.entorno != "produccion" and token_claro:
         resp["token_desarrollo"] = token_claro
@@ -112,26 +136,46 @@ def solicitar_recuperacion(body: dict, request: Request, db: Session = Depends(g
 
 
 @router.post("/recuperar/confirmar")
-def confirmar_recuperacion(body: dict, db: Session = Depends(get_db)):
+def confirmar_recuperacion(body: dict, request: Request, db: Session = Depends(get_db)):
     """Valida el token de recuperación de un solo uso, actualiza la contraseña y revoca sesiones previas."""
     import hashlib
     from ..operations_models import TokenRecuperacion
+    ip = _ip(request)
+    clave_conf = f"rec_conf:{ip or 'local'}"[:220]
+    espera = _bloqueado(db, clave_conf, ip)
+    if espera:
+        raise HTTPException(429, f"Demasiados intentos fallidos. Intente de nuevo en {espera} minuto(s).",
+                            headers={"Retry-After": str(espera * 60)})
     token = str(body.get("token") or "").strip()
     nueva_password = str(body.get("nueva_password") or "")
-    if not token or len(nueva_password) < 8:
-        raise HTTPException(422, "Token válido y contraseña de al menos 8 caracteres son obligatorios")
+    if not token or len(nueva_password) < 8 or len(nueva_password) > 1024:
+        raise HTTPException(422, "Token válido y contraseña entre 8 y 1024 caracteres son obligatorios")
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     reg = db.scalar(select(TokenRecuperacion).where(
         TokenRecuperacion.token_hash == token_hash).with_for_update())
     if not reg or reg.usado or reg.expira < utcnow():
+        db.add(IntentoLogin(clave=clave_conf, ip=ip, exitoso=False))
+        db.commit()
         raise HTTPException(401, "Token de recuperación inválido o expirado")
     r = db.get(Residente, reg.residente_id)
     if not r or not r.activo:
+        db.add(IntentoLogin(clave=clave_conf, ip=ip, exitoso=False))
+        db.commit()
         raise HTTPException(401, "Cuenta inactiva")
+    if r.rol != Rol.superadmin:
+        ed = db.get(Edificio, r.edificio_id)
+        if not ed or not ed.activo:
+            raise HTTPException(403, "Edificio suspendido")
     reg.usado = True
+    for previo in db.scalars(select(TokenRecuperacion).where(
+        TokenRecuperacion.residente_id == r.id,
+        TokenRecuperacion.usado.is_(False),
+        TokenRecuperacion.id != reg.id,
+    )):
+        previo.usado = True
     r.password_hash = hash_password(nueva_password)
     r.session_version += 1
     db.execute(delete(IntentoLogin).where(
-        IntentoLogin.clave == f"{r.edificio_id.lower()}|{r.email.lower()}"))
+        IntentoLogin.clave.in_([f"{r.edificio_id.lower()}|{r.email.lower()}", clave_conf])))
     db.commit()
     return {"actualizada": True, "sesiones_revocadas": True}

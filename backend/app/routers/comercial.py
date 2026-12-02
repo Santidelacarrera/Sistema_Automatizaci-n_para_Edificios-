@@ -234,21 +234,22 @@ def listar_organizaciones(user: Global, db: Session = Depends(get_db)):
     """Lista organizaciones SaaS y cantidad de miembros (24.03)."""
     from ..operations_models import MiembroOrganizacion, Organizacion
     orgs = db.scalars(select(Organizacion).order_by(Organizacion.id.desc())).all()
-    miembros = db.scalars(select(MiembroOrganizacion)).all()
-    conteo = {}
-    for m in miembros:
-        conteo[m.organizacion_id] = conteo.get(m.organizacion_id, 0) + 1
+    conteo = dict(db.execute(
+        select(MiembroOrganizacion.organizacion_id, func.count(MiembroOrganizacion.id))
+        .group_by(MiembroOrganizacion.organizacion_id)
+    ).all())
     return [{"id": o.id, "nombre": o.nombre, "slug": o.slug, "activo": o.activo, "miembros": conteo.get(o.id, 0)} for o in orgs]
 
 
 @router.post("/saas/organizaciones", status_code=201)
 def crear_organizacion(body: dict, user: Global, db: Session = Depends(get_db)):
     """Crea una organización SaaS con slug único (24.03)."""
+    import re
     from ..operations_models import Organizacion
     nombre = str(body.get("nombre") or "").strip()
     slug = str(body.get("slug") or "").strip().lower()
-    if len(nombre) < 2 or len(slug) < 2:
-        raise HTTPException(422, "nombre y slug son obligatorios")
+    if len(nombre) < 2 or not re.fullmatch(r"[a-z0-9-]{2,60}", slug):
+        raise HTTPException(422, "nombre y slug alfanumérico válido son obligatorios")
     if db.scalar(select(Organizacion).where(Organizacion.slug == slug)):
         raise HTTPException(409, "Slug de organización ya existe")
     org = Organizacion(nombre=nombre[:160], slug=slug[:60])
@@ -266,7 +267,7 @@ def agregar_miembro_organizacion(org_id: int, body: dict, user: Global, db: Sess
         raise HTTPException(404, "Organización no existe")
     email = str(body.get("email") or "").strip().lower()
     rol = str(body.get("rol") or "gestor").strip().lower()
-    if "@" not in email or rol not in ("propietario", "gestor", "lectura"):
+    if not email_valido(email) or rol not in ("propietario", "gestor", "lectura"):
         raise HTTPException(422, "Email o rol de organización inválido")
     if db.scalar(select(MiembroOrganizacion).where(MiembroOrganizacion.organizacion_id == org.id, MiembroOrganizacion.email == email)):
         raise HTTPException(409, "Miembro ya registrado en la organización")
@@ -279,6 +280,7 @@ def agregar_miembro_organizacion(org_id: int, body: dict, user: Global, db: Sess
 @router.post("/saas/onboarding", status_code=201)
 def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db)):
     """Onboarding atómico de nuevo edificio, unidades iniciales y administrador (24.05)."""
+    import re
     import secrets
     from ..models import Residente, Rol, Unidad
     from ..security import hash_clave_dispositivo, hash_password
@@ -286,31 +288,58 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
     nombre_ed = str(body.get("nombre") or "").strip()
     admin_email = str(body.get("admin_email") or "").strip().lower()
     admin_nombre = str(body.get("admin_nombre") or "Administrador").strip()
-    admin_pw = str(body.get("admin_password") or "TempPass123!")
+    pw_entrada = body.get("admin_password")
+    generada = False
+    if pw_entrada is not None and str(pw_entrada) != "":
+        admin_pw = str(pw_entrada)
+        if len(admin_pw) < 8 or len(admin_pw) > 1024:
+            raise HTTPException(422, "La contraseña del administrador debe tener al menos 8 caracteres")
+    else:
+        admin_pw = secrets.token_urlsafe(14)
+        generada = True
     unidades_in = body.get("unidades") or ["101", "102"]
-    if len(ed_id) < 2 or len(nombre_ed) < 2 or "@" not in admin_email or not unidades_in:
-        raise HTTPException(422, "Datos de onboarding incompletos")
+    if not isinstance(unidades_in, list):
+        raise HTTPException(422, "unidades debe ser una lista")
+    unidades_limpias = [str(u).strip()[:20] for u in unidades_in if str(u).strip()]
+    if (not re.fullmatch(r"[a-z0-9_-]{2,40}", ed_id) or len(nombre_ed) < 2
+            or not email_valido(admin_email)
+            or not (1 <= len(unidades_limpias) <= 2000)
+            or len(unidades_limpias) != len(unidades_in)
+            or len(set(unidades_limpias)) != len(unidades_limpias)):
+        raise HTTPException(422, "Datos de onboarding incompletos, repetidos o inválidos")
     if db.get(Edificio, ed_id):
         raise HTTPException(409, "Edificio ya existe")
+    admin_rut_raw = str(body.get("admin_rut") or "").strip()
+    if admin_rut_raw:
+        if not rut_valido(admin_rut_raw):
+            raise HTTPException(422, "RUT del administrador inválido")
+        admin_rut = rut_normalizar(admin_rut_raw)
+    else:
+        admin_rut = "11.111.111-1"
     ed = Edificio(id=ed_id[:40], nombre=nombre_ed[:120], device_api_key=hash_clave_dispositivo(secrets.token_urlsafe(24)))
     db.add(ed)
     db.flush()
-    coef = round(1.0 / len(unidades_in), 6)
+    coef = round(1.0 / len(unidades_limpias), 6)
     primera_u = None
-    for num in unidades_in:
-        u = Unidad(edificio_id=ed.id, numero=str(num)[:20], coeficiente=coef, codigo_cobro=f"ONB-{ed.id[:8]}-{num}"[:30])
+    for num in unidades_limpias:
+        u = Unidad(edificio_id=ed.id, numero=num, coeficiente=coef, codigo_cobro=f"ONB-{ed.id[:8]}-{num}"[:30])
         db.add(u)
         db.flush()
         if primera_u is None:
             primera_u = u
     adm = Residente(
         edificio_id=ed.id, unidad_id=primera_u.id, nombre=admin_nombre[:120],
-        rut=str(body.get("admin_rut") or "11.111.111-1")[:20],
+        rut=admin_rut[:20],
         email=admin_email[:160], rol=Rol.admin, password_hash=hash_password(admin_pw),
     )
     db.add(adm)
+    db.flush()
+    auditar(db, user, ed.id, "saas.onboarding", ed.id, unidades=len(unidades_limpias))
     db.commit()
-    return {"edificio_id": ed.id, "unidades_creadas": len(unidades_in), "admin_email": adm.email}
+    resp = {"edificio_id": ed.id, "unidades_creadas": len(unidades_in), "admin_email": adm.email}
+    if generada:
+        resp["admin_password_generada"] = admin_pw
+    return resp
 
 
 @router.get("/saas/errores")
@@ -322,7 +351,7 @@ def listar_errores_ops(user: Global, limit: int = 50, offset: int = 0, db: Sessi
     ).all()
     return [
         {"id": e.id, "metodo": e.metodo, "ruta": e.ruta, "mensaje": e.mensaje,
-         "creado": e.creado.isoformat() if e.creado else None}
+         "creado": e.creado.isoformat() + "Z" if e.creado else None}
         for e in rows
     ]
 

@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
 
+import asyncio
+import re
 import time
+import uuid
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-import jwt
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError, TimeoutError as SATimeoutError
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import handlers  # noqa: F401  (registra suscriptores del bus)
 from .config import settings, validar_para_arranque
 from .db import Base, SessionLocal, engine
+from .models import Edificio, Rol
+from .security import autenticar_token
 from .services.logging_json import emitir_log_json
 from .routers import administracion, auth, comunidad, devices, edificio, panel, webhooks
 from .routers import asambleas, comercial, documentos, gestion, iot, memoria_qa, mfa, operaciones, reportes
@@ -21,9 +25,13 @@ validar_para_arranque()  # falla al importar si la configuración no es segura p
 
 @asynccontextmanager
 async def lifespan(_):
+    realtime_manager.set_loop(asyncio.get_running_loop())
     if settings.entorno == "desarrollo":
         Base.metadata.create_all(engine)  # sólo desarrollo y pruebas; en producción manda Alembic
-    yield
+    try:
+        yield
+    finally:
+        realtime_manager.set_loop(None)
 
 
 _prod = settings.entorno == "produccion"
@@ -67,25 +75,41 @@ async def error_no_controlado(request, exc):
     return JSONResponse({"detail": "Error interno del servidor."}, status_code=500)
 
 
+_RE_REQ_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
 @app.middleware("http")
 async def cabeceras_de_seguridad(request, call_next):
     _METRICS["http_requests_total"] += 1
-    emitir_log_json("info", "http.request", metodo=request.method, ruta=request.url.path)
+    entrante = request.headers.get("x-request-id") or ""
+    req_id = entrante if _RE_REQ_ID.fullmatch(entrante) else uuid.uuid4().hex[:16]
+    emitir_log_json("info", "http.request", metodo=request.method, ruta=request.url.path, request_id=req_id)
     resp = await call_next(request)
+    resp.headers.setdefault("X-Request-Id", req_id)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
-    if request.url.path.startswith(("/auth", "/edificios", "/api")):
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    if request.url.path.startswith(("/auth", "/edificios", "/api", "/saas", "/webhooks")):
         resp.headers.setdefault("Cache-Control", "no-store")  # respuestas con datos personales: no cachear
     if settings.entorno == "produccion":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
 
 
-app.add_middleware(CORSMiddleware,
-                   allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
-                   allow_methods=["*"], allow_headers=["*"])
-for r in (auth.router, devices.router, edificio.router, panel.router, comunidad.router, administracion.router, webhooks.router):
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization", "Content-Type", "X-Device-Key",
+        "X-Webhook-Token", "X-Signature", "X-Webhook-Signature", "X-Hub-Signature-256",
+    ],
+)
+app.include_router(devices.router)
+app.include_router(iot.device_router)
+for r in (auth.router, edificio.router, panel.router, comunidad.router, administracion.router, webhooks.router):
     app.include_router(r)
     app.include_router(r, prefix="/api/v1")
 app.include_router(administracion.edificios_router)
@@ -103,8 +127,17 @@ def health():
 
 
 @app.get("/metrics")
-def metrics():
+def metrics(request: Request):
     """Métricas operativas básicas del servicio (19.16)."""
+    if settings.entorno == "produccion":
+        auth = request.headers.get("authorization") or ""
+        if not auth.lower().startswith("bearer "):
+            raise HTTPException(401, "Falta token")
+        token = auth.split(" ", 1)[1].strip()
+        with SessionLocal() as db:
+            user = autenticar_token(token, db)
+        if user.rol != Rol.superadmin:
+            raise HTTPException(403, "Permisos insuficientes")
     return {
         "uptime_s": round(time.monotonic() - _INICIO, 2),
         "http_requests_total": _METRICS["http_requests_total"],
@@ -124,12 +157,20 @@ def ready():
     except Exception:  # noqa: BLE001 - cualquier fallo de conexión significa "no listo"
         estado["base"] = "falla"
     if not settings.celery_eager:
+        r_cli = None
         try:
             import redis
-            redis.Redis.from_url(settings.redis_url, socket_connect_timeout=2).ping()
+            r_cli = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=2)
+            r_cli.ping()
             estado["redis"] = "ok"
         except Exception:  # noqa: BLE001
             estado["redis"] = "falla"
+        finally:
+            if r_cli is not None:
+                try:
+                    r_cli.close()
+                except Exception:  # noqa: BLE001
+                    pass
     ok = all(v == "ok" for v in estado.values())
     return JSONResponse({"ok": ok, **estado}, status_code=200 if ok else 503)
 
@@ -140,12 +181,20 @@ async def ws_edificio(websocket: WebSocket, edificio_id: str, token: str | None 
     if not token:
         await websocket.close(code=4401)
         return
-    try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
-    except jwt.PyJWTError:
-        await websocket.close(code=4401)
-        return
-    if payload.get("rol") != "superadmin" and payload.get("edificio_id") != edificio_id:
+    with SessionLocal() as db:
+        try:
+            user = autenticar_token(token, db)
+        except HTTPException as exc:
+            await websocket.close(code=4403 if exc.status_code == 403 else 4401)
+            return
+        ed = db.get(Edificio, edificio_id)
+        if not ed:
+            await websocket.close(code=4404)
+            return
+        if not ed.activo and user.rol != Rol.superadmin:
+            await websocket.close(code=4403)
+            return
+    if user.rol != Rol.superadmin and user.edificio_id != edificio_id:
         await websocket.close(code=4403)
         return
     await realtime_manager.conectar(edificio_id, websocket)
@@ -156,4 +205,6 @@ async def ws_edificio(websocket: WebSocket, edificio_id: str, token: str | None 
             if msg == "ping":
                 await websocket.send_json({"tipo": "pong"})
     except WebSocketDisconnect:
+        pass
+    finally:
         realtime_manager.desconectar(edificio_id, websocket)

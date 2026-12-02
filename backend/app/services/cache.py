@@ -5,14 +5,22 @@ import time
 from ..config import settings
 
 _MEM: dict[str, tuple[float, str]] = {}
+_MEM_MAX = 1024
+_REDIS_CLIENT = None
+_REDIS_URL: str | None = None
 
 
 def _redis_client():
+    global _REDIS_CLIENT, _REDIS_URL
     if settings.celery_eager or not settings.redis_url:
         return None
+    if _REDIS_CLIENT is not None and _REDIS_URL == settings.redis_url:
+        return _REDIS_CLIENT
     try:
         import redis
-        return redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1, decode_responses=True)
+        _REDIS_CLIENT = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1, decode_responses=True)
+        _REDIS_URL = settings.redis_url
+        return _REDIS_CLIENT
     except Exception:
         return None
 
@@ -42,7 +50,13 @@ def cache_set(clave: str, valor, ttl_s: int = 30) -> None:
             return
         except Exception:
             pass
-    _MEM[clave] = (time.monotonic() + ttl_s, raw)
+    ahora = time.monotonic()
+    if len(_MEM) >= _MEM_MAX:
+        for k in [k for k, (exp, _) in _MEM.items() if exp <= ahora]:
+            _MEM.pop(k, None)
+        while len(_MEM) >= _MEM_MAX:
+            _MEM.pop(next(iter(_MEM)))
+    _MEM[clave] = (ahora + ttl_s, raw)
 
 
 def cache_invalidate(prefijo: str) -> None:

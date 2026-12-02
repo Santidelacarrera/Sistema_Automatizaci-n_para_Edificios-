@@ -14,6 +14,7 @@ from ..models import (Cargo, Edificio, EspacioComun, LecturaMedidor, Residente, 
 from ..schemas import (CircularIn, GenerarGastosIn, LecturaIn, ReservaEspacioIn, UnidadIn, VisitaIn)
 from ..security import Principal, current_user, require_roles, tenant_of
 from ..services import access, email, finance, reconciliation
+from ..services.cache import cache_invalidate
 from ..services.resultado import ENCOLADO, NO_CONFIGURADO
 from ..services.transactions import bloquear_edificio
 
@@ -87,6 +88,7 @@ def generar_gastos(edificio_id: str, body: GenerarGastosIn, user: Admin, db: Ses
         db.rollback()
         raise HTTPException(422, str(e))
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return res
 
 
@@ -120,6 +122,7 @@ async def conciliar(edificio_id: str, user: Admin, cartola: UploadFile = File(..
         raise HTTPException(422, f"Cartola inválida: {e}")
     res = reconciliation.conciliar(db, ed.id, movs)
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return res
 
 
@@ -146,9 +149,14 @@ def reservar_visita(edificio_id: str, body: VisitaIn, user: User, db: Session = 
     return {"id": v.id, "codigo_qr": v.codigo_qr}
 
 
+_ESTADOS_RESERVA_ACTIVA = ("confirmada", "aprobada")
+
+
 @router.post("/reservas-espacio", status_code=201)
 def reservar_espacio(edificio_id: str, body: ReservaEspacioIn, user: User, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Permisos insuficientes")
     bloquear_edificio(db, ed.id)
     u = _unidad_propia(db, user, ed, body.unidad_id)
     esp = db.get(EspacioComun, body.espacio_id)
@@ -159,7 +167,7 @@ def reservar_espacio(edificio_id: str, body: ReservaEspacioIn, user: User, db: S
     if esp.aforo and body.asistentes > esp.aforo:
         raise HTTPException(422, {"motivos": [f"Aforo máximo de {esp.nombre}: {esp.aforo} personas"]})
     choque = db.scalar(select(func.count(ReservaEspacio.id)).where(
-        ReservaEspacio.espacio_id == esp.id, ReservaEspacio.estado == "confirmada",
+        ReservaEspacio.espacio_id == esp.id, ReservaEspacio.estado.in_(_ESTADOS_RESERVA_ACTIVA),
         ReservaEspacio.desde < body.hasta, ReservaEspacio.hasta > body.desde))
     if choque:
         raise HTTPException(409, "Espacio ya reservado en ese horario")
@@ -172,7 +180,7 @@ def reservar_espacio(edificio_id: str, body: ReservaEspacioIn, user: User, db: S
     mes_ini = body.desde.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     usos_mes = db.scalar(select(func.count(ReservaEspacio.id)).where(
         ReservaEspacio.unidad_id == u.id, ReservaEspacio.espacio_id == esp.id,
-        ReservaEspacio.estado == "confirmada", ReservaEspacio.desde >= mes_ini,
+        ReservaEspacio.estado.in_(_ESTADOS_RESERVA_ACTIVA), ReservaEspacio.desde >= mes_ini,
         ReservaEspacio.desde < (mes_ini + timedelta(days=32)).replace(day=1)))
     d = rules.evaluar(db, ed.id, esp.accion, {"inicio": body.desde, "fin": body.hasta,
                                               "usos_mes": usos_mes, "deuda": finance.deuda_unidad(db, u.id)})
@@ -197,12 +205,14 @@ def cancelar_reserva(edificio_id: str, reserva_id: int, user: User, db: Session 
     """Cancela una reserva. Si se cancela con menos aviso que el de la regla multa_cancelacion,
     se carga la multa; si el cargo de la tarifa aún no tiene abonos, se anula."""
     ed = _ed(db, user, edificio_id)
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Permisos insuficientes")
     bloquear_edificio(db, ed.id)
     r = db.get(ReservaEspacio, reserva_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Reserva no existe")
     _unidad_propia(db, user, ed, r.unidad_id)  # residente sólo cancela las de su unidad
-    if r.estado != "confirmada":
+    if r.estado not in _ESTADOS_RESERVA_ACTIVA:
         raise HTTPException(409, "La reserva ya estaba cancelada")
     ahora = ahora_local()
     if r.hasta <= ahora:
@@ -245,4 +255,4 @@ def qr_visita(edificio_id: str, visita_id: int, user: User, db: Session = Depend
 def cupos(edificio_id: str, user: User, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
     ocupados = access.cupos_ocupados(db, ed.id, ahora_local(), ahora_local() + timedelta(minutes=1))
-    return {"total": ed.cupos_visitas, "ocupados": ocupados, "libres": ed.cupos_visitas - ocupados}
+    return {"total": ed.cupos_visitas, "ocupados": ocupados, "libres": max(0, ed.cupos_visitas - ocupados)}

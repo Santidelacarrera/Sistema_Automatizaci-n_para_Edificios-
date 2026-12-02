@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import Residente
+from ..models import Edificio, Residente
 from .resultado import ENVIADO, ERROR, NO_CONFIGURADO, ResultadoEnvio
 
 INTENCIONES = ("reservar_visita", "reservar_quincho", "consultar_deuda", "otro")
@@ -83,8 +83,12 @@ def identificar_residente(db: Session, telefono: str) -> Residente | None:
     cola = telefono[-9:]
     if len(cola) != 9 or not cola.isdigit():
         return None
-    candidatos = db.scalars(select(Residente).where(Residente.telefono.like(f"%{cola}"),
-                                                   Residente.activo.is_(True)).limit(2)).all()
+    candidatos = db.scalars(
+        select(Residente)
+        .join(Edificio, Edificio.id == Residente.edificio_id)
+        .where(Residente.telefono.like(f"%{cola}"), Residente.activo.is_(True), Edificio.activo.is_(True))
+        .limit(2)
+    ).all()
     return candidatos[0] if len(candidatos) == 1 else None
 
 
@@ -172,10 +176,40 @@ def enviar(telefono: str, texto: str) -> ResultadoEnvio:
 
 
 def enviar_imagen(telefono: str, png: bytes, leyenda: str = "") -> ResultadoEnvio:
-    """Envía una imagen PNG (p. ej. el QR de una visita) por Evolution API."""
+    """Envía una imagen PNG (p. ej. el QR de una visita) por WhatsApp Cloud API o Evolution API."""
     import base64
     if not telefono:
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, "El residente no tiene teléfono registrado")
+    if settings.whatsapp_cloud_token and settings.whatsapp_phone_number_id:
+        hdr = {"Authorization": f"Bearer {settings.whatsapp_cloud_token}"}
+        try:
+            up = httpx.post(
+                f"https://graph.facebook.com/v20.0/{settings.whatsapp_phone_number_id}/media",
+                headers=hdr, timeout=20,
+                data={"messaging_product": "whatsapp"},
+                files={"file": ("qr-visita.png", png, "image/png")},
+            )
+            if not up.is_success:
+                return ResultadoEnvio(CANAL, ERROR, f"WhatsApp Cloud API respondió HTTP {up.status_code}",
+                                      transitorio=up.status_code >= 500)
+            media_id = (up.json() or {}).get("id")
+            if not media_id:
+                return ResultadoEnvio(CANAL, ERROR, "WhatsApp Cloud API no devolvió media_id")
+            msg = httpx.post(
+                f"https://graph.facebook.com/v20.0/{settings.whatsapp_phone_number_id}/messages",
+                headers=hdr, timeout=15,
+                json={"messaging_product": "whatsapp", "to": normalizar_telefono(telefono),
+                      "type": "image", "image": {"id": media_id, "caption": leyenda}},
+            )
+            if msg.is_success:
+                return ResultadoEnvio(CANAL, ENVIADO)
+            return ResultadoEnvio(CANAL, ERROR, f"WhatsApp Cloud API respondió HTTP {msg.status_code}",
+                                  transitorio=msg.status_code >= 500)
+        except httpx.TimeoutException:
+            return ResultadoEnvio(CANAL, ERROR, "WhatsApp Cloud API no respondió a tiempo", transitorio=True)
+        except (httpx.HTTPError, ValueError) as e:
+            return ResultadoEnvio(CANAL, ERROR, f"No se pudo conectar con WhatsApp Cloud API ({e.__class__.__name__})",
+                                  transitorio=True)
     if not configurado():
         return ResultadoEnvio(CANAL, NO_CONFIGURADO, motivo_no_configurado())
     try:

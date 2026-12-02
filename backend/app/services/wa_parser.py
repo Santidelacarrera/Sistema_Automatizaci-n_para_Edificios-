@@ -66,7 +66,10 @@ def _fecha(txt: str, ahora: datetime):
         except ValueError:
             return None
         if not m.group(3) and f < ahora.date():
-            f = f.replace(year=f.year + 1)
+            try:
+                f = f.replace(year=f.year + 1)
+            except ValueError:
+                f = f.replace(year=f.year + 1, day=28)
         return f
     return None
 

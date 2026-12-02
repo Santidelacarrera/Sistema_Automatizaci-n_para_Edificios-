@@ -58,13 +58,15 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
         })
 
     # 2. Anomalías financieras y desviaciones presupuestarias
-    egresos_cat = {}
-    for m in movimientos:
-        if m.tipo == "egreso":
-            egresos_cat[m.categoria] = egresos_cat.get(m.categoria, 0.0) + float(m.monto)
     desviaciones = []
     for p in presupuestos:
-        ejecutado = egresos_cat.get(p.categoria, 0.0)
+        ejecutado = sum(
+            float(m.monto)
+            for m in movimientos
+            if m.tipo == "egreso"
+            and m.categoria == p.categoria
+            and (m.periodo == p.periodo if len(p.periodo) == 7 else m.periodo.startswith(p.periodo))
+        )
         pres = float(p.monto_presupuestado)
         pct = round(100 * ejecutado / pres, 1) if pres > 0 else 0.0
         desviaciones.append({
@@ -137,9 +139,12 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
         float(m.monto) for m in movimientos if m.tipo == "ingreso" and m.pago_id is None
     )
     egresos_totales = sum(float(m.monto) for m in movimientos if m.tipo == "egreso")
+    egresos_pagados = sum(
+        float(m.monto) for m in movimientos if m.tipo == "egreso" and m.estado in ("pagado", "confirmado")
+    )
     cuentas_por_cobrar = sum(deuda_por_unidad.values())
     cuentas_por_pagar = sum(float(m.monto) for m in movimientos if m.tipo == "egreso" and m.estado in ("pendiente", "aprobado"))
-    saldo_caja = round(ingresos_totales - egresos_totales, 2)
+    saldo_caja = round(ingresos_totales - egresos_pagados, 2)
     proyeccion_30d = round(saldo_caja + cuentas_por_cobrar * 0.7 - cuentas_por_pagar, 2)
 
     recomendaciones = []

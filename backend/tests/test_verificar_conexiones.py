@@ -51,6 +51,16 @@ def test_jwt_de_ejemplo_falla_aunque_sea_desarrollo():
     assert r.estado == vc.FALLO and "ejemplo" in r.mensaje
 
 
+def test_mfa_en_desarrollo_y_produccion():
+    from cryptography.fernet import Fernet
+    assert vc.chequear_mfa(cfg()).estado == vc.NO_CONFIGURADO
+    assert vc.chequear_mfa(cfg(entorno="produccion", mfa_encryption_key="")).estado == vc.FALLO
+    assert vc.chequear_mfa(cfg(mfa_encryption_key="no-fernet")).estado == vc.FALLO
+    clave = Fernet.generate_key().decode()
+    ok = vc.chequear_mfa(cfg(entorno="produccion", mfa_encryption_key=clave))
+    assert ok.estado == vc.OK and clave not in ok.mensaje
+
+
 def test_webhook_corto_falla_y_largo_es_ok():
     assert vc.chequear_webhook(cfg(whatsapp_webhook_token="corto")).estado == vc.FALLO
     r = vc.chequear_webhook(cfg(whatsapp_webhook_token="w" * 40))

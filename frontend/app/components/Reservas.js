@@ -139,8 +139,13 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
   );
 }
 
+const ESTADOS_RESERVA = { confirmada: "Confirmada", aprobada: "Aprobada", pendiente: "Pendiente", rechazada: "Rechazada", cancelada: "Cancelada" };
+
 function ListaReservas({ reservas, api, onCambio }) {
   const [confirmar, setConfirmar] = useState(null);
+  const [garantiaId, setGarantiaId] = useState(null);
+  const [penalId, setPenalId] = useState(null);
+  const [penalForm, setPenalForm] = useState({ monto: "", motivo: "" });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const cancelar = async (id) => {
@@ -152,6 +157,37 @@ function ListaReservas({ reservas, api, onCambio }) {
     } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
     setBusy(false);
   };
+  const resolverGarantia = async (id, estado) => {
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", `/reservas-espacio/${id}/garantia`, { estado });
+      setMsg({ ok: true, t: `Garantía marcada como ${estado}.` });
+      setGarantiaId(null); onCambio();
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
+    setBusy(false);
+  };
+  const resolverReserva = async (id, decision) => {
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", `/reservas-espacio/${id}/resolver`, { decision });
+      setMsg({ ok: true, t: decision === "aprobada" ? "Reserva aprobada." : "Reserva rechazada." });
+      onCambio();
+    } catch (e) { setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) }); }
+    setBusy(false);
+  };
+  const penalizar = async (e) => {
+    e.preventDefault(); if (!penalId) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await api.operar("POST", `/reservas-espacio/${penalId}/penalizar`, {
+        monto: Number(penalForm.monto),
+        motivo: penalForm.motivo.trim() || "Incumplimiento de reglamento",
+      });
+      setMsg({ ok: true, t: `Penalización cargada ($${Number(res.penalizacion).toLocaleString("es-CL")}).` });
+      setPenalId(null); setPenalForm({ monto: "", motivo: "" }); onCambio();
+    } catch (ex) { setMsg({ ok: false, t: mensajeError(ex.detail ?? ex.message) }); }
+    setBusy(false);
+  };
   return (
     <section aria-labelledby="lr-titulo" className="lista-reservas">
       <h3 id="lr-titulo">Reservas de espacios</h3>
@@ -159,15 +195,49 @@ function ListaReservas({ reservas, api, onCambio }) {
         <table className="tabla">
           <thead><tr><th>Espacio</th><th>Depto</th><th>Desde</th><th>Hasta</th><th>Estado</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
           <tbody>{reservas.map((r) => (
-            <tr key={r.id} className={r.estado === "cancelada" ? "atenuada" : ""}>
+            <tr key={r.id} className={["cancelada", "rechazada"].includes(r.estado) ? "atenuada" : ""}>
               <td>{r.espacio}</td><td className="n">{r.unidad}</td><td>{fmt(r.desde)}</td><td>{fmt(r.hasta)}</td>
-              <td>{r.estado === "confirmada" ? "Confirmada" : "Cancelada"}</td>
-              <td>{r.estado === "confirmada" && new Date(r.hasta) > new Date() && (
-                confirmar === r.id
-                  ? <span className="confirma">¿Cancelar? <button className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
-                  : <button className="mini" onClick={() => setConfirmar(r.id)} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>)}</td>
+              <td>{ESTADOS_RESERVA[r.estado] || r.estado}</td>
+              <td>{r.estado === "pendiente" && api.operar && (
+                <>
+                  <button type="button" className="mini" disabled={busy} onClick={() => resolverReserva(r.id, "aprobada")}>Aprobar</button>{" "}
+                  <button type="button" className="mini" disabled={busy} onClick={() => resolverReserva(r.id, "rechazada")}>Rechazar</button>
+                </>
+              )}
+              {["confirmada", "aprobada"].includes(r.estado) && (
+                <>
+                  {new Date(r.hasta) > new Date() && (
+                    confirmar === r.id
+                      ? <span className="confirma">¿Cancelar? <button className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
+                      : <button className="mini" onClick={() => setConfirmar(r.id)} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
+                  )}
+                  {api.operar && (
+                    <>{" "}
+                      <button type="button" className="mini" onClick={() => { setGarantiaId(garantiaId === r.id ? null : r.id); setPenalId(null); }}>Garantía</button>{" "}
+                      <button type="button" className="mini" onClick={() => { setPenalId(penalId === r.id ? null : r.id); setGarantiaId(null); }}>Penalizar</button>
+                    </>
+                  )}
+                </>
+              )}</td>
             </tr>))}</tbody>
         </table>
+      )}
+      {garantiaId && (
+        <div className="fila-form" style={{ marginTop: "0.5rem" }}>
+          <span>Garantía reserva #{garantiaId}:</span>
+          <button type="button" className="mini" disabled={busy} onClick={() => resolverGarantia(garantiaId, "retenida")}>Retener</button>
+          <button type="button" className="mini" disabled={busy} onClick={() => resolverGarantia(garantiaId, "devuelta")}>Devolver</button>
+          <button type="button" className="mini" disabled={busy} onClick={() => resolverGarantia(garantiaId, "ejecutada")}>Ejecutar</button>
+          <button type="button" className="mini neutro" onClick={() => setGarantiaId(null)}>Cerrar</button>
+        </div>
+      )}
+      {penalId && (
+        <form className="fila-form" style={{ marginTop: "0.5rem" }} onSubmit={penalizar}>
+          <label>Monto penalización (CLP)<input type="number" min="1" step="1" value={penalForm.monto} onChange={(e) => setPenalForm({ ...penalForm, monto: e.target.value })} required /></label>
+          <label className="ancho">Motivo penalización<input value={penalForm.motivo} onChange={(e) => setPenalForm({ ...penalForm, motivo: e.target.value })} maxLength={180} required /></label>
+          <button className="btn" disabled={busy}>Aplicar penalización</button>
+          <button type="button" className="btn sec" onClick={() => setPenalId(null)}>Cancelar</button>
+        </form>
       )}
       <Aviso msg={msg} />
     </section>
@@ -191,9 +261,9 @@ export default function Reservas({ api, data, onChange }) {
       {errCarga && <p role="alert" className="aviso err">{errCarga}</p>}
       <div className="dos-columnas">
         <ReservarVisita api={api} data={data} onChange={onChange} />
-        <ReservarEspacio api={api} data={data} espacios={espacios} onGuardado={cargar} />
+        <ReservarEspacio api={api} data={data} espacios={espacios} onGuardado={() => { cargar(); onChange(); }} />
       </div>
-      <ListaReservas reservas={reservas} api={api} onCambio={cargar} />
+      <ListaReservas reservas={reservas} api={api} onCambio={() => { cargar(); onChange(); }} />
     </div>
   );
 }

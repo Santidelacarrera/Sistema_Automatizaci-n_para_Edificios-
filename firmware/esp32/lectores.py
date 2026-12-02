@@ -25,6 +25,14 @@ def _ms():
         return int(time.time() * 1000)
 
 
+def _diff_ms(ahora, antes):
+    try:
+        import time
+        return time.ticks_diff(ahora, antes)
+    except AttributeError:
+        return ahora - antes
+
+
 def _log(msg):
     print("[lector] %s" % msg)
 
@@ -91,7 +99,7 @@ class LectorWiegand(Lector):
             if not self._bits:
                 return None
             if len(self._bits) < self.largo:
-                if _ms() - self._ultimo_ms > self.trama_ms:  # trama incompleta: se descarta
+                if _diff_ms(_ms(), self._ultimo_ms) > self.trama_ms:  # trama incompleta: se descarta
                     _log("trama incompleta (%d de %d bits)" % (len(self._bits), self.largo))
                     self._bits = []
                 return None
@@ -161,7 +169,7 @@ class LectorRC522(Lector):
             return None
         uid = "".join("{:02X}".format(x) for x in raw)
         ahora = _ms()
-        if uid == self._ultimo and ahora - self._ultimo_ms < 3000:  # antirrebote de llavero
+        if uid == self._ultimo and _diff_ms(ahora, self._ultimo_ms) < 3000:  # antirrebote de llavero
             return None
         self._ultimo, self._ultimo_ms = uid, ahora
         return uid, None
@@ -174,12 +182,13 @@ class LectorSimulado(Lector):
     def __init__(self, codigos, pausa_ms=2000):
         self._cola = list(codigos)
         self._pausa_ms = pausa_ms
-        self._proximo = 0
+        self._ultimo_envio = None
 
     def leer(self):
-        if not self._cola or _ms() < self._proximo:
+        ahora = _ms()
+        if not self._cola or (self._ultimo_envio is not None and _diff_ms(ahora, self._ultimo_envio) < self._pausa_ms):
             return None
-        self._proximo = _ms() + self._pausa_ms
+        self._ultimo_envio = ahora
         return self._cola.pop(0)
 
 

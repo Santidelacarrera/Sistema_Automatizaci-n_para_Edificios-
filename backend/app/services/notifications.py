@@ -7,8 +7,8 @@ from sqlalchemy import select
 
 from ..config import utcnow
 from ..models import Edificio, Residente, Rol
-from ..operations_models import Notificacion
-from . import email, whatsapp
+from ..operations_models import Notificacion, SuscripcionPush
+from . import email, push_sms, whatsapp
 
 
 def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=True):
@@ -22,6 +22,13 @@ def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=T
             canales.append("email")
         if externos and r.telefono and whatsapp.configurado():
             canales.append("whatsapp")
+        if externos and r.telefono and push_sms.sms_configurado():
+            canales.append("sms")
+        if externos and push_sms.push_configurado():
+            tiene_push = db.scalar(select(SuscripcionPush.id).where(
+                SuscripcionPush.edificio_id == edificio_id, SuscripcionPush.residente_id == r.id).limit(1))
+            if tiene_push:
+                canales.append("push")
         for canal in canales:
             if db.scalar(select(Notificacion.id).where(Notificacion.residente_id == r.id,
                                                         Notificacion.clave == clave, Notificacion.canal == canal)):
@@ -36,6 +43,36 @@ def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=T
 def administradores(db, edificio_id):
     return db.scalars(select(Residente).where(Residente.edificio_id == edificio_id,
                                              Residente.activo.is_(True), Residente.rol == Rol.admin)).all()
+
+
+_SIN_DESTINO = object()
+
+
+def _entregar_canal(db, n: Notificacion, r: Residente):
+    if n.canal == "email":
+        if not r.email:
+            return _SIN_DESTINO
+        return email.enviar(r.email, n.titulo, f"<p>{escape(n.texto)}</p>")
+    if n.canal == "whatsapp":
+        if not r.telefono:
+            return _SIN_DESTINO
+        return whatsapp.enviar(r.telefono, n.texto)
+    if n.canal == "sms":
+        if not r.telefono:
+            return _SIN_DESTINO
+        return push_sms.enviar_sms(r.telefono, f"{n.titulo}: {n.texto}")
+    if n.canal == "push":
+        endpoints = db.scalars(select(SuscripcionPush.endpoint).where(
+            SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all()
+        if not endpoints:
+            return _SIN_DESTINO
+        ultimo = None
+        for ep in endpoints:
+            ultimo = push_sms.enviar_push(ep, n.titulo, n.texto)
+            if ultimo.estado == "enviado":
+                return ultimo
+        return ultimo
+    return _SIN_DESTINO
 
 
 def procesar(db, limite=50):
@@ -54,19 +91,25 @@ def procesar(db, limite=50):
             n.estado = "cancelado"
             resultado["cancelados"] += 1
             continue
+        motivo = ""
         n.intentos += 1
         try:
-            res = (email.enviar(r.email, n.titulo, f"<p>{escape(n.texto)}</p>") if n.canal == "email"
-                   else whatsapp.enviar(r.telefono, n.texto))
+            res = _entregar_canal(db, n, r)
+            if res is _SIN_DESTINO:
+                n.intentos -= 1
+                n.estado = "cancelado"
+                resultado["cancelados"] += 1
+                continue
             if res.estado == "enviado":
                 n.estado, n.ultimo_error = "enviado", ""
                 resultado["enviados"] += 1
                 continue
             transitorio = res.transitorio
+            motivo = res.motivo or ""
         except Exception:
             transitorio = True
         n.estado = "reintento" if transitorio and n.intentos < 5 else "fallido"
-        n.ultimo_error = "El proveedor no confirmó la entrega; revise su configuración."
+        n.ultimo_error = (motivo or "El proveedor no confirmó la entrega; revise su configuración.")[:200]
         n.proximo_intento = utcnow() + timedelta(seconds=min(30 * 2 ** n.intentos, 3600))
         resultado["fallidos"] += 1
     db.flush()

@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import events
-from ..config import ahora_local, utcnow
+from ..config import ahora_local, hoy_local, utcnow
 from ..models import (AccesoLog, Edificio, EstadoTag, EstadoVisita, LecturaPendiente, ModoAcceso, Residente,
                       Tag, TipoTag, Unidad, Vehiculo, Visita)
 from .credenciales import CredencialInvalida, detectar_formato, normalizar
@@ -273,12 +273,41 @@ def _autorizar_sticker(db: Session, ed: Edificio, tag: Tag, punto: str, direccio
 def _autorizar_visita_patente(db: Session, ed: Edificio, valor: str, ahora) -> Decision:
     if ed.modo_acceso in (ModoAcceso.solo_sticker.value, ModoAcceso.sticker_y_patente.value):
         return Decision(False, "Patente no registrada: las visitas usan su código QR", "denegada")
-    v = db.scalar(select(Visita).where(Visita.edificio_id == ed.id, Visita.patente != "", Visita.patente == valor,
-                                       Visita.estado.in_([EstadoVisita.reservada, EstadoVisita.llego]),
-                                       Visita.hasta >= ahora_local()))
-    if not v:
-        return Decision(False, "Patente no registrada en este edificio", "denegada")
-    return _pasar_visita(db, ed, v, ahora)
+    ahora_loc = ahora_local()
+    base_visita = (
+        select(Visita).where(
+            Visita.edificio_id == ed.id,
+            Visita.patente != "",
+            Visita.patente == valor,
+            Visita.estado.in_([EstadoVisita.reservada, EstadoVisita.llego]),
+            Visita.hasta >= ahora_loc,
+        )
+    )
+    v = db.scalar(
+        base_visita.where(Visita.desde <= ahora_loc + timedelta(minutes=5))
+        .order_by(Visita.desde.asc())
+        .limit(1)
+    ) or db.scalar(base_visita.order_by(Visita.desde.asc()).limit(1))
+    if v:
+        return _pasar_visita(db, ed, v, ahora)
+    from ..operations_models import VisitaRecurrente
+    hoy = hoy_local()
+    hhmm = ahora_loc.strftime("%H:%M")
+    dia = ahora_loc.weekday()
+    recurrentes = db.scalars(select(VisitaRecurrente).where(
+        VisitaRecurrente.edificio_id == ed.id,
+        VisitaRecurrente.activa.is_(True),
+        VisitaRecurrente.patente != "",
+        VisitaRecurrente.vigente_hasta >= hoy,
+    )).all()
+    for vr in recurrentes:
+        if (normalizar_patente(vr.patente) == valor and dia in (vr.dias_semana or [])
+                and vr.hora_desde <= hhmm <= vr.hora_hasta):
+            events.publish(db, ed.id, "visita_recurrente.ingreso",
+                           {"visita_recurrente_id": vr.id, "unidad_id": vr.unidad_id,
+                            "nombre": vr.nombre_visita, "patente": valor})
+            return Decision(True, f"Visita recurrente: {vr.nombre_visita}", "ok")
+    return Decision(False, "Patente no registrada en este edificio", "denegada")
 
 
 def _buscar_tag(db: Session, ed: Edificio, valor: str) -> Tag | None:
@@ -292,10 +321,17 @@ def _correlacionar(db: Session, ed: Edificio, fuente: str, valor: str, veh: Vehi
     ventana = timedelta(seconds=ed.ventana_coincidencia_s)
     db.execute(delete(LecturaPendiente).where(LecturaPendiente.edificio_id == ed.id,
                                               LecturaPendiente.creado < ahora - ventana))
-    otra = db.scalar(select(LecturaPendiente).where(
-        LecturaPendiente.edificio_id == ed.id, LecturaPendiente.punto == punto,
-        LecturaPendiente.fuente != fuente, LecturaPendiente.creado >= ahora - ventana)
-        .order_by(LecturaPendiente.id.desc()).limit(1))
+    base_corr = select(LecturaPendiente).where(
+        LecturaPendiente.edificio_id == ed.id,
+        LecturaPendiente.punto == punto,
+        LecturaPendiente.fuente != fuente,
+        LecturaPendiente.creado >= ahora - ventana,
+    )
+    otra = db.scalar(
+        base_corr.where(LecturaPendiente.vehiculo_id == veh.id)
+        .order_by(LecturaPendiente.id.desc())
+        .limit(1)
+    ) or db.scalar(base_corr.order_by(LecturaPendiente.id.desc()).limit(1))
     if otra is None:
         db.add(LecturaPendiente(edificio_id=ed.id, punto=punto, fuente=fuente, valor=valor,
                                 vehiculo_id=veh.id, creado=ahora))

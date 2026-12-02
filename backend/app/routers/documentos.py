@@ -1,5 +1,6 @@
 from datetime import date
 from pathlib import PurePath
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -25,13 +26,26 @@ def autorizado(db, user, eid, did):
     return d
 
 
+_MAGIC_DOC = {
+    ".pdf": (b"%PDF-",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".docx": (b"PK\x03\x04",),
+    ".xlsx": (b"PK\x03\x04",),
+}
+
+
 def archivo(file):
     nombre = PurePath((file.filename or "").replace("\\", "/")).name
-    if PurePath(nombre).suffix.lower() not in (".pdf", ".docx", ".xlsx", ".png", ".jpg", ".jpeg"):
+    ext = PurePath(nombre).suffix.lower()
+    if ext not in _MAGIC_DOC:
         raise HTTPException(415, "Formatos admitidos: PDF, DOCX, XLSX, PNG y JPEG")
     data = file.file.read(docmind.MAX_BYTES + 1)
     if not data or len(data) > docmind.MAX_BYTES:
         raise HTTPException(413, "El archivo debe contener datos y pesar como máximo 20 MiB")
+    if not any(data.startswith(m) for m in _MAGIC_DOC[ext]):
+        raise HTTPException(415, "El contenido del archivo no coincide con su extensión")
     return nombre, data, file.content_type or "application/octet-stream"
 
 
@@ -49,9 +63,10 @@ def subir(edificio_id: str, user: Admin, file: UploadFile = File(...), titulo: s
           categoria: str = Form("general", max_length=30), publico_comunidad: bool = Form(False),
           vence: date | None = Form(None), db: Session = Depends(get_db)):
     edificio(db, user, edificio_id, True)
+    datos_archivo = archivo(file)
     cfg = docmind.configuracion(edificio_id)
     result = docmind.request(edificio_id, "POST", "/documents", params={"project_id": cfg["project_id"]},
-                             files={"file": archivo(file)})
+                             files={"file": datos_archivo})
     try:
         externo_id = str(UUID(result["document_id"]))
     except (KeyError, ValueError, TypeError):
@@ -75,13 +90,37 @@ def estado(edificio_id: str, documento_id: int, user: User, db: Session = Depend
     return docmind.request(edificio_id, "GET", f"/documents/{d.externo_id}/status")
 
 
+_MIME_SEGUROS = {
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+_EXT_POR_MIME = {
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+}
+
+
 @router.get("/{documento_id}/descargar")
 def descargar(edificio_id: str, documento_id: int, user: User, db: Session = Depends(get_db)):
     edificio(db, user, edificio_id)
     d = autorizado(db, user, edificio_id, documento_id)
     data, tipo = docmind.request(edificio_id, "GET", f"/documents/{d.externo_id}/download", binario=True)
-    return Response(data, media_type=tipo, headers={"Content-Disposition": 'attachment; filename="documento"',
-                                                   "Cache-Control": "no-store"})
+    tipo_limpio = str(tipo or "").split(";", 1)[0].strip().lower()
+    media = tipo_limpio if tipo_limpio in _MIME_SEGUROS else "application/octet-stream"
+    ext = _EXT_POR_MIME.get(media, "")
+    base_nombre = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(d.titulo or "")).strip("._")[:80] or "documento"
+    nombre = base_nombre if (not ext or base_nombre.lower().endswith(ext)) else f"{base_nombre}{ext}"
+    return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{nombre}"',
+                                                    "X-Content-Type-Options": "nosniff",
+                                                    "Cache-Control": "no-store"})
 
 
 @router.post("/{documento_id}/versiones", status_code=202)
@@ -127,6 +166,8 @@ def inteligencia_documento(edificio_id: str, documento_id: int, user: User, db: 
     edificio(db, user, edificio_id)
     d = autorizado(db, user, edificio_id, documento_id)
     res = docmind.request(edificio_id, "GET", f"/documents/{d.externo_id}/summary")
+    if not isinstance(res, dict):
+        raise HTTPException(502, "DOCMIND devolvió una respuesta inválida")
     return {
         "documento_id": d.id,
         "titulo": d.titulo,

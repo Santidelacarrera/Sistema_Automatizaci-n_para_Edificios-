@@ -1,28 +1,33 @@
 "use client";
 import { useEffect, useState } from "react";
 import { clp, operarGlobal } from "../../lib/api";
-import { Estado } from "./ui";
+import { Estado, fh } from "./ui";
 
 export default function Comercial({ sess, edificios }) {
   const [datos, setDatos] = useState(null), [msg, setMsg] = useState(null), [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState("contratos"), [ticket, setTicket] = useState(null);
+  const [tab, setTab] = useState("contratos"), [ticket, setTicket] = useState(null), [onbRes, setOnbRes] = useState(null);
   const req = (m, p, b) => operarGlobal(sess, m, p, b);
   async function cargar() {
-    const rutas = ["clientes", "planes", "suscripciones", "cobros", "soporte", "metricas"];
-    const resultados = await Promise.all(rutas.map((r) => req("GET", `/saas/${r}`)));
+    const rutas = ["clientes", "planes", "suscripciones", "cobros", "soporte", "metricas", "organizaciones", "errores"];
+    const resultados = await Promise.all(rutas.map((r) => req("GET", r === "errores" ? "/saas/errores?limit=50" : `/saas/${r}`)));
     setDatos(Object.fromEntries(rutas.map((r, i) => [r, resultados[i]])));
   }
   useEffect(() => { cargar().catch((e) => setMsg({ ok: false, t: e.message })); }, [sess.token]); // eslint-disable-line react-hooks/exhaustive-deps
   async function accion(fn) {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true); setMsg(null);
-    try { await fn(); await cargar(); setMsg({ ok: true, t: "Cambios guardados." }); }
-    catch (e) { setMsg({ ok: false, t: e.message }); } finally { setBusy(false); }
+    try { await fn(); await cargar(); setMsg({ ok: true, t: "Cambios guardados." }); return true; }
+    catch (e) { setMsg({ ok: false, t: e.message }); return false; } finally { setBusy(false); }
   }
-  const form = (fn) => (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.currentTarget)); accion(() => fn(d)); };
+  const form = (fn) => async (e) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    const d = Object.fromEntries(new FormData(el));
+    if (await accion(() => fn(d))) el.reset();
+  };
   return <section className="gestion-comunidad" aria-label="Administración SaaS">
     <header className="vista-cab"><h2>Administración SaaS</h2><p>Clientes, contratos y atención de las comunidades.</p></header>
-    <nav className="gestion-tabs" aria-label="Gestión comercial">{[["contratos", "Clientes y planes"], ["suscripciones", "Suscripciones"], ["cobros", "Cobros SaaS"], ["soporte", "Soporte"]].map(([id, n]) =>
+    <nav className="gestion-tabs" aria-label="Gestión comercial">{[["contratos", "Clientes y planes"], ["suscripciones", "Suscripciones"], ["cobros", "Cobros SaaS"], ["onboarding", "Onboarding"], ["organizaciones", "Organizaciones"], ["errores", "Errores"], ["soporte", "Soporte"]].map(([id, n]) =>
       <button key={id} className={`tab ${tab === id ? "on" : ""}`} onClick={() => { setTab(id); setMsg(null); }}>{n}</button>)}</nav>
     <Estado msg={msg} />
     {!datos && <p role="status">Cargando gestión comercial…</p>}
@@ -71,6 +76,62 @@ export default function Comercial({ sess, edificios }) {
             <label>Resolución de cuota<select name="estado"><option value="pagado">Pago recibido y verificado</option><option value="anulado">Anular</option></select></label>
             <label>Referencia de verificación<input name="referencia" minLength={3} maxLength={120} required /></label>
             <label>Motivo de resolución<textarea name="motivo" minLength={10} maxLength={500} required /></label><button className="btn" disabled={busy}>Confirmar resolución</button></form></details>}</li>)}</ul>
+      </>}
+      {tab === "onboarding" && <>
+        <section className="gestion-card"><h3>Onboarding atómico de edificio</h3>
+          <form className="gestion-form" onSubmit={form(async (d) => {
+            const unidades = String(d.unidades || "").split(",").map((x) => x.trim()).filter(Boolean);
+            const r = await req("POST", "/saas/onboarding", {
+              edificio_id: d.edificio_id.trim(),
+              nombre: d.nombre.trim(),
+              admin_email: d.admin_email.trim(),
+              admin_nombre: d.admin_nombre.trim() || "Administrador",
+              admin_rut: d.admin_rut.trim(),
+              unidades,
+            });
+            setOnbRes(r);
+          })}>
+            <label>Identificador de edificio<input name="edificio_id" pattern="[a-z0-9_-]{2,40}" placeholder="torre_sur" required /></label>
+            <label>Nombre del edificio<input name="nombre" minLength={2} maxLength={120} required /></label>
+            <label>Nombre del administrador<input name="admin_nombre" minLength={2} maxLength={120} defaultValue="Administrador" required /></label>
+            <label>RUT administrador (opcional)<input name="admin_rut" maxLength={20} placeholder="11.111.111-1" /></label>
+            <label>Correo administrador<input name="admin_email" type="email" maxLength={160} required /></label>
+            <label>Unidades iniciales (separadas por coma)<input name="unidades" defaultValue="101, 102, 103" required /></label>
+            <button className="btn" disabled={busy}>Crear edificio y administrador</button>
+          </form>
+          {onbRes && <div className="aviso ok" style={{ marginTop: "0.75rem" }}>
+            <p>Edificio <b>{onbRes.edificio_id}</b> creado ({onbRes.unidades_creadas} unidades) para {onbRes.admin_email}.</p>
+            {onbRes.admin_password_generada && <p>Contraseña inicial (guárdela ahora, no se vuelve a mostrar): <code>{onbRes.admin_password_generada}</code></p>}
+          </div>}
+        </section>
+      </>}
+      {tab === "organizaciones" && <>
+        <section className="gestion-card"><h3>Nueva organización SaaS</h3>
+          <form className="fila-form" onSubmit={form((d) => req("POST", "/saas/organizaciones", d))}>
+            <label>Nombre<input name="nombre" minLength={2} maxLength={160} required /></label>
+            <label>Slug<input name="slug" pattern="[a-z0-9-]{2,60}" placeholder="administradora-centro" required /></label>
+            <button className="btn" disabled={busy}>Crear organización</button>
+          </form>
+        </section>
+        {datos.organizaciones.length === 0 ? <p className="vacio">No hay organizaciones registradas.</p> : (
+          <ul className="items">{datos.organizaciones.map((o) => <li key={o.id}><b>{o.nombre}</b> · <code>{o.slug}</code> · {o.miembros} miembro(s)</li>)}</ul>
+        )}
+        {datos.organizaciones.length > 0 && (
+          <section className="gestion-card"><h3>Agregar miembro a organización</h3>
+            <form className="fila-form" onSubmit={form(({ organizacion_id, ...d }) => req("POST", `/saas/organizaciones/${encodeURIComponent(organizacion_id)}/miembros`, d))}>
+              <label>Organización<select name="organizacion_id" required><option value="">Seleccione</option>{datos.organizaciones.map((o) => <option key={o.id} value={o.id}>{o.nombre}</option>)}</select></label>
+              <label>Correo<input name="email" type="email" maxLength={160} required /></label>
+              <label>Rol<select name="rol"><option value="gestor">Gestor</option><option value="propietario">Propietario</option><option value="lectura">Lectura</option></select></label>
+              <button className="btn" disabled={busy}>Agregar miembro</button>
+            </form>
+          </section>
+        )}
+      </>}
+      {tab === "errores" && <>
+        <p><button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => {})}>Actualizar</button></p>
+        {datos.errores.length === 0 ? <p className="vacio">Sin errores registrados.</p> : (
+          <ul className="items">{datos.errores.map((e) => <li key={e.id}><b>{e.metodo}</b> <code>{e.ruta}</code> · {e.mensaje} <small>{fh(e.creado)}</small></li>)}</ul>
+        )}
       </>}
       {tab === "soporte" && <>
         {datos.soporte.length === 0 && <p className="vacio">No hay solicitudes de soporte.</p>}

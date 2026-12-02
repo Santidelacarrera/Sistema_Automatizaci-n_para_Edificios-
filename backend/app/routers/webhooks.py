@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import MensajeWA
+from ..models import Edificio, MensajeWA
 from ..services import finance, wa_conversacion, whatsapp
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -35,7 +35,12 @@ async def whatsapp_cloud_webhook(request: Request, x_hub_signature_256: str | No
     cuerpo = await request.body()
     if not whatsapp.verificar_firma_meta(cuerpo, x_hub_signature_256):
         raise HTTPException(401, "Firma de webhook de Meta inválida")
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON inválido") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Payload JSON debe ser un objeto")
     parsed = whatsapp.parse_cloud_webhook(payload)
     if not parsed:
         return {"ignorado": True}
@@ -51,9 +56,26 @@ async def whatsapp_cloud_webhook(request: Request, x_hub_signature_256: str | No
     if not r:
         envio = whatsapp.enviar(telefono, "No encontramos tu número en ningún edificio. Contacta a la administración.")
         return {"residente": None, "envio": envio.estado}
-    intent = whatsapp.clasificar(texto)
-    resp = (f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
-            if intent == "consultar_deuda" else AYUDA.format(nombre=r.nombre.split()[0]))
+    ed = db.get(Edificio, r.edificio_id)
+    if not ed or not ed.activo:
+        return {"residente": r.id, "edificio_inactivo": True}
+    respuestas = wa_conversacion.continuar(db, r, telefono, texto)
+    intent = "conversacion" if respuestas is not None else whatsapp.clasificar(texto)
+    if respuestas is None and intent == "reservar_visita":
+        respuestas = wa_conversacion.iniciar_visita(db, r, telefono, texto)
+    if respuestas is not None:
+        db.commit()
+        envios = []
+        for item in respuestas:
+            res = whatsapp.enviar_imagen(telefono, item.png, item.texto) if item.png else whatsapp.enviar(telefono, item.texto)
+            envios.append(res.estado)
+        return {"residente": r.id, "intent": intent, "respuesta": respuestas[0].texto, "envio": envios[-1]}
+    if intent == "consultar_deuda":
+        resp = f"Tu deuda actual es ${finance.deuda_unidad(db, r.unidad_id):,.0f}."
+    elif intent == "reservar_quincho":
+        resp = "Indícanos fecha y horario para reservar el quincho; validaremos la normativa del edificio."
+    else:
+        resp = AYUDA.format(nombre=(r.nombre.split() or ["residente"])[0])
     envio = whatsapp.enviar(telefono, resp)
     return {"residente": r.id, "intent": intent, "respuesta": resp, "envio": envio.estado}
 
@@ -65,7 +87,12 @@ async def whatsapp_webhook(request: Request, x_webhook_token: str | None = Heade
     if not settings.whatsapp_webhook_token or not x_webhook_token or \
             not hmac.compare_digest(settings.whatsapp_webhook_token, x_webhook_token):
         raise HTTPException(401, "Webhook no autorizado")
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON inválido") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Payload JSON debe ser un objeto")
     parsed = whatsapp.parse_evolution(payload)
     if not parsed:
         return {"ignorado": True}
@@ -82,6 +109,9 @@ async def whatsapp_webhook(request: Request, x_webhook_token: str | None = Heade
     if not r:
         envio = whatsapp.enviar(telefono, "No encontramos tu número en ningún edificio. Contacta a la administración.")
         return {"residente": None, "envio": envio.estado}
+    ed = db.get(Edificio, r.edificio_id)
+    if not ed or not ed.activo:
+        return {"residente": r.id, "edificio_inactivo": True}
     # Conversación en curso (p. ej. confirmando una visita): se sigue antes de clasificar el mensaje.
     respuestas = wa_conversacion.continuar(db, r, telefono, texto)
     intent = "conversacion" if respuestas is not None else whatsapp.clasificar(texto)
@@ -99,7 +129,61 @@ async def whatsapp_webhook(request: Request, x_webhook_token: str | None = Heade
     elif intent == "reservar_quincho":
         resp = "Indícanos fecha y horario para reservar el quincho; validaremos la normativa del edificio."
     else:
-        resp = AYUDA.format(nombre=r.nombre.split()[0])
+        resp = AYUDA.format(nombre=(r.nombre.split() or ["residente"])[0])
     envio = whatsapp.enviar(telefono, resp)
     return {"residente": r.id, "intent": intent, "respuesta": resp, "envio": envio.estado,
             "motivo_envio": envio.motivo}
+
+
+@router.post("/pagos/{proveedor}")
+async def pagos_webhook(
+    proveedor: str,
+    request: Request,
+    x_signature: str | None = Header(None),
+    x_webhook_signature: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Webhook firmado HMAC-SHA256 para notificaciones asincrónicas de pasarelas de pago."""
+    from sqlalchemy import select
+    from ..models import Evento
+    from ..operations_models import TransaccionPasarela
+    from ..services import payment_gateways
+
+    prov = proveedor.lower()
+    if prov not in ("transbank", "mercadopago", "khipu"):
+        raise HTTPException(404, "Proveedor no soportado")
+    cuerpo = await request.body()
+    if not payment_gateways.verificar_firma_webhook(cuerpo, x_signature or x_webhook_signature):
+        raise HTTPException(401, "Firma de webhook inválida")
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON inválido") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Payload JSON debe ser un objeto")
+    data = payload.get("data")
+    token = str(payload.get("token") or payload.get("token_ws") or payload.get("payment_id")
+                or (data.get("id") if isinstance(data, dict) else None) or "").strip()
+    orden = str(payload.get("orden_compra") or payload.get("buy_order")
+                or payload.get("external_reference") or "").strip()
+    if not token and not orden:
+        raise HTTPException(422, "Falta identificador de transacción")
+    tx = None
+    if token:
+        tx = db.scalar(select(TransaccionPasarela).where(
+            TransaccionPasarela.proveedor == prov,
+            TransaccionPasarela.token_pasarela == token,
+        ).with_for_update())
+    if not tx and orden:
+        tx = db.scalar(select(TransaccionPasarela).where(
+            TransaccionPasarela.proveedor == prov,
+            TransaccionPasarela.orden_compra == orden,
+        ).with_for_update())
+    if not tx:
+        raise HTTPException(404, "Transacción no encontrada")
+    if tx.estado == "iniciada":
+        payment_gateways.confirmar_y_liquidar(db, tx)
+        db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
+                      payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
+        db.commit()
+    return {"ok": True, "id": tx.id, "estado": tx.estado, "pago_id": tx.pago_id}

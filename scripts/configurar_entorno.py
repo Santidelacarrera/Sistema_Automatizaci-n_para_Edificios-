@@ -11,6 +11,7 @@ Ejecútelo usted, en su computador:   python scripts/configurar_entorno.py
 Este módulo sólo usa la biblioteca estándar. Las funciones de validación y escritura están separadas
 de la interacción para poder probarlas sin credenciales reales.
 """
+import base64
 import getpass
 import os
 import re
@@ -38,6 +39,24 @@ def mascara(valor: str) -> str:
 
 def generar_secreto() -> str:
     return secrets.token_urlsafe(48)  # 64 caracteres, sobre el mínimo de 32
+
+
+def generar_clave_fernet() -> str:
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
+def validar_fernet(valor: str) -> str | None:
+    if not valor or " " in valor:
+        return "MFA_ENCRYPTION_KEY no debe estar vacía ni contener espacios"
+    if len(valor) != 44 or not valor.endswith("="):
+        return "MFA_ENCRYPTION_KEY debe ser una clave Fernet válida (44 caracteres base64 urlsafe)"
+    try:
+        raw = base64.urlsafe_b64decode(valor.encode("ascii"))
+    except Exception:
+        return "MFA_ENCRYPTION_KEY debe ser una clave Fernet válida"
+    if len(raw) != 32 or base64.urlsafe_b64encode(raw).decode("ascii") != valor:
+        return "MFA_ENCRYPTION_KEY debe ser una clave Fernet válida"
+    return None
 
 
 def validar_secreto(nombre: str, valor: str) -> str | None:
@@ -124,7 +143,7 @@ def validar_puerto(valor: str) -> str | None:
 # ---------- archivo .env ----------
 PLANTILLA = [
     "ENTORNO", "DATABASE_URL", "DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_PASSWORD",
-    "JWT_SECRET", "WHATSAPP_WEBHOOK_TOKEN", "CORS_ORIGINS",
+    "JWT_SECRET", "MFA_ENCRYPTION_KEY", "WHATSAPP_WEBHOOK_TOKEN", "CORS_ORIGINS", "DOMINIO",
     "EVOLUTION_URL", "EVOLUTION_INSTANCE", "EVOLUTION_APIKEY",
     "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM",
     "ANTHROPIC_API_KEY",
@@ -139,8 +158,10 @@ DESCRIPCION = {
     "DB_MAX_OVERFLOW": "Conexiones extra en picos. Vacio = 5.",
     "DB_PASSWORD": "Solo para el perfil de Docker db-local (PostgreSQL local de prueba). No se usa con Supabase.",
     "JWT_SECRET": "Firma las sesiones del panel. Lo genera el asistente (minimo 32 caracteres).",
+    "MFA_ENCRYPTION_KEY": "Clave Fernet para cifrar el segundo factor (MFA) de admin/superadmin. Obligatoria en produccion.",
     "WHATSAPP_WEBHOOK_TOKEN": "Secreto del webhook de Evolution API (cabecera X-Webhook-Token). Lo genera el asistente.",
     "CORS_ORIGINS": "Direccion(es) del panel, separadas por coma. Ej.: http://localhost:3000",
+    "DOMINIO": "Dominio publico sin https:// (ej. panel.miempresa.cl) para Caddy y Docker Compose.",
     "EVOLUTION_URL": "Evolution API: URL donde esta instalado (sin barra final).",
     "EVOLUTION_INSTANCE": "Evolution API: nombre de la instancia de WhatsApp del edificio.",
     "EVOLUTION_APIKEY": "Evolution API: clave de administracion de la instalacion.",
@@ -307,6 +328,13 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
     entrada.info("\nJWT_SECRET firma las sesiones del panel. Mínimo 32 caracteres; no puede ser el de ejemplo.")
     v["JWT_SECRET"] = _secreto_generado_o_pedido(entrada, "JWT_SECRET", validar_jwt)
 
+    if v["ENTORNO"] == "produccion":
+        entrada.info("\nMFA_ENCRYPTION_KEY cifra las semillas TOTP de administradores (obligatoria en producción).")
+        if entrada.si_no("¿Generar MFA_ENCRYPTION_KEY aleatoria (recomendado)?", True):
+            v["MFA_ENCRYPTION_KEY"] = generar_clave_fernet()
+        else:
+            v["MFA_ENCRYPTION_KEY"] = _pedir_valido(entrada, "Ingrese MFA_ENCRYPTION_KEY", validar_fernet, secreto=True)
+
     entrada.info("\nWHATSAPP_WEBHOOK_TOKEN: secreto compartido con Evolution API (cabecera X-Webhook-Token).")
     if entrada.si_no("¿Configurar WhatsApp ahora?", True):
         v["WHATSAPP_WEBHOOK_TOKEN"] = _secreto_generado_o_pedido(entrada, "WHATSAPP_WEBHOOK_TOKEN",
@@ -357,14 +385,18 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
     else:
         entrada.info("  Sin clave: los mensajes se clasifican por palabras clave.")
 
-    por_defecto_cors = "https://panel.ejemplo.cl" if v["ENTORNO"] == "produccion" else "http://localhost:3000"
+    if v["ENTORNO"] == "produccion":
+        v["DOMINIO"] = entrada.texto("DOMINIO público (sin https://, p. ej. panel.ejemplo.cl)", "panel.ejemplo.cl")
+        por_defecto_cors = f"https://{v['DOMINIO']}" if v["DOMINIO"] else "https://panel.ejemplo.cl"
+    else:
+        por_defecto_cors = "http://localhost:3000"
     v["CORS_ORIGINS"] = entrada.texto("CORS_ORIGINS (dirección del panel, separadas por coma)", por_defecto_cors)
     return v
 
 
 def resumen(valores: dict[str, str]) -> list[str]:
     """Líneas para mostrar al final: secretos enmascarados y qué quedó desactivado."""
-    secretos = {"JWT_SECRET", "WHATSAPP_WEBHOOK_TOKEN", "EVOLUTION_APIKEY", "SMTP_PASSWORD", "ANTHROPIC_API_KEY"}
+    secretos = {"JWT_SECRET", "MFA_ENCRYPTION_KEY", "WHATSAPP_WEBHOOK_TOKEN", "EVOLUTION_APIKEY", "SMTP_PASSWORD", "ANTHROPIC_API_KEY"}
     lineas = []
     for clave in PLANTILLA + sorted(k for k in valores if k.startswith("DEVICE_KEY_")):
         if clave not in valores:

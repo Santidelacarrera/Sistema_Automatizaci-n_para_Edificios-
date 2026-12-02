@@ -1,4 +1,4 @@
-"""Verificador pre-despliegue: valida secretos, Docker Compose, migraciones Alembic y configuración."""
+"""Verificador pre-despliegue: valida secretos, Docker Compose, Caddyfile, Alembic y configuración."""
 import os
 import subprocess
 import sys
@@ -7,8 +7,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _cargar_entorno() -> dict[str, str]:
+    env = dict(os.environ)
+    env_file = ROOT / ".env"
+    if env_file.exists():
+        for raw in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    return env
+
+
 def main() -> int:
-    strict_prod = "--prod" in sys.argv or os.environ.get("ENTORNO") == "produccion"
+    env = _cargar_entorno()
+    strict_prod = "--prod" in sys.argv or env.get("ENTORNO") == "produccion"
 
     # 1. Escáner de secretos
     sec = subprocess.run([sys.executable, str(ROOT / "scripts/escaner_secretos.py")], cwd=ROOT)
@@ -16,16 +30,33 @@ def main() -> int:
         print("ERROR: escaner_secretos.py detectó hallazgos.")
         return 1
 
-    # 2. Validación de docker-compose.yml
-    dc_env = os.environ.copy()
-    if not strict_prod and not dc_env.get("DOMINIO"):
-        dc_env["DOMINIO"] = "localhost.localdomain"
-    dc = subprocess.run(["docker", "compose", "config", "-q"], cwd=ROOT, env=dc_env, capture_output=True, text=True)
-    if dc.returncode != 0:
-        print("ERROR: docker compose config falló:", dc.stderr)
-        return 1
+    # 2. Validación de docker-compose.yml (incluyendo perfil lpr)
+    env_file = ROOT / ".env"
+    creado_temporal = False
+    try:
+        if not strict_prod and not env_file.exists():
+            env_file.write_text("DOMINIO=localhost.localdomain\n", encoding="utf-8")
+            creado_temporal = True
+        dc_env = os.environ.copy()
+        if not strict_prod and not dc_env.get("DOMINIO"):
+            dc_env["DOMINIO"] = "localhost.localdomain"
+        for args in (["docker", "compose", "config", "-q"], ["docker", "compose", "--profile", "lpr", "config", "-q"]):
+            dc = subprocess.run(args, cwd=ROOT, env=dc_env, capture_output=True, text=True)
+            if dc.returncode != 0:
+                print("ERROR:", " ".join(args), "falló:", dc.stderr)
+                return 1
+    finally:
+        if creado_temporal:
+            env_file.unlink(missing_ok=True)
 
-    # 3. Cabeza única de Alembic
+    # 3. Verificación de rutas críticas en Caddyfile
+    caddy = (ROOT / "Caddyfile").read_text(encoding="utf-8")
+    for ruta in ("/auth/*", "/edificios/*", "/saas/*", "/webhooks/*", "/ws/*", "/ready", "/health"):
+        if ruta not in caddy:
+            print(f"ERROR: Caddyfile no enruta {ruta}")
+            return 1
+
+    # 4. Cabeza única de Alembic
     heads = subprocess.run(
         [sys.executable, "-m", "alembic", "heads"],
         cwd=ROOT / "backend",
@@ -36,22 +67,31 @@ def main() -> int:
         print("ERROR: Alembic no tiene una cabeza única:", heads.stdout, heads.stderr)
         return 1
 
-    # 4. Controles estrictos de producción (si --prod o ENTORNO=produccion)
+    # 5. Controles estrictos de producción (si --prod o ENTORNO=produccion)
     if strict_prod:
+        from cryptography.fernet import Fernet
+
         errores = []
-        jwt_s = os.environ.get("JWT_SECRET", "")
-        if len(jwt_s) < 32 or jwt_s.startswith("cambiar"):
+        jwt_s = env.get("JWT_SECRET", "")
+        if len(jwt_s) < 32 or jwt_s.startswith(("cambiar", "demo")):
             errores.append("JWT_SECRET debe tener >= 32 caracteres y no usar valor de ejemplo.")
-        if not os.environ.get("MFA_ENCRYPTION_KEY"):
+        mfa_key = env.get("MFA_ENCRYPTION_KEY", "")
+        if not mfa_key:
             errores.append("MFA_ENCRYPTION_KEY es obligatorio en producción.")
-        if not os.environ.get("CORS_ORIGINS"):
+        else:
+            try:
+                Fernet(mfa_key.encode())
+            except (ValueError, TypeError):
+                errores.append("MFA_ENCRYPTION_KEY no es una clave Fernet válida.")
+        if not env.get("CORS_ORIGINS"):
             errores.append("CORS_ORIGINS es obligatorio en producción.")
-        if not os.environ.get("DOMINIO"):
+        if not env.get("DOMINIO"):
             errores.append("DOMINIO es obligatorio en producción.")
-        if os.environ.get("DB_PASSWORD", "cambiar") == "cambiar":
-            errores.append("DB_PASSWORD no puede ser 'cambiar'.")
-        if not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
+        db_url = env.get("DATABASE_URL", "")
+        if not db_url.startswith("postgresql"):
             errores.append("DATABASE_URL debe apuntar a PostgreSQL en producción.")
+        if "@db:" in db_url and env.get("DB_PASSWORD", "cambiar") == "cambiar":
+            errores.append("DB_PASSWORD no puede ser 'cambiar'.")
         if errores:
             for e in errores:
                 print("PRODUCCIÓN:", e)

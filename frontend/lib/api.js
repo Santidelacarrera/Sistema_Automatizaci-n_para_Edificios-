@@ -12,14 +12,21 @@ export const session = {
 };
 
 async function http(sess, method, path, body) {
-  const r = await fetch(BASE + path, {
-    method,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
-  return data;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), 30000) : null;
+  try {
+    const r = await fetch(BASE + path, {
+      method,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.token}` },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl?.signal,
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
+    return data;
+  } finally {
+    if (tid) clearTimeout(tid);
+  }
 }
 
 export async function login(edificio_id, email, password, codigo_mfa) {
@@ -37,6 +44,26 @@ export const prepararMfa = (token, password) => http({ token }, "POST", "/auth/m
 export async function confirmarMfa(token, codigo) {
   const d = await http({ token }, "POST", "/auth/mfa/confirmar", { codigo });
   return { token: d.access_token, edificio_id: d.edificio_id, rol: d.rol, nombre: d.nombre, demo: false };
+}
+
+export async function solicitarRecuperacion(edificio_id, email) {
+  const r = await fetch(BASE + "/auth/recuperar/solicitar", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edificio_id, email }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(r.status, data.detail ?? "No se pudo solicitar la recuperación");
+  return data;
+}
+
+export async function confirmarRecuperacion(token, nueva_password) {
+  const r = await fetch(BASE + "/auth/recuperar/confirmar", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, nueva_password }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(r.status, data.detail ?? "No se pudo cambiar la contraseña");
+  return data;
 }
 
 export const apiHasBackend = () => Boolean(BASE);

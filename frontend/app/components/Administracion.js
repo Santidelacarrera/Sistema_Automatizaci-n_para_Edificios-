@@ -47,6 +47,40 @@ function Residentes({ api, data }) {
     setEditando(r.id); setErrores({}); setMsg(null);
     setForm({ nombre: r.nombre, rut: r.rut, email: r.email, telefono: r.telefono, unidad_id: String(r.unidad_id), rol: r.rol, activo: r.activo, password: "" });
   };
+  const [confirmarAnon, setConfirmarAnon] = useState(null);
+  const [resetMfaTarget, setResetMfaTarget] = useState(null);
+  const [adminPassMfa, setAdminPassMfa] = useState("");
+  const ejecutarResetMfa = async (e) => {
+    e.preventDefault(); if (!resetMfaTarget || !adminPassMfa) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", `/residentes/${resetMfaTarget.id}/mfa/reset`, { password: adminPassMfa });
+      setMsg({ ok: true, t: `Segundo factor (MFA) reseteado para ${resetMfaTarget.nombre}.` });
+      setResetMfaTarget(null); setAdminPassMfa("");
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    setBusy(false);
+  };
+  const exportarDatos = async (r) => {
+    setMsg(null);
+    try {
+      const datos = await api.operar("GET", `/residentes/${r.id}/datos-personales`);
+      const blob = new Blob([JSON.stringify(datos, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = `datos-residente-${r.id}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMsg({ ok: true, t: `Datos personales de ${r.nombre} exportados (evento auditado).` });
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+  };
+  const ejecutarAnonimizar = async (r) => {
+    setBusy(true); setMsg(null);
+    try {
+      await api.operar("POST", `/residentes/${r.id}/anonimizar`, {});
+      setConfirmarAnon(null); setMsg({ ok: true, t: `Cuenta de ${r.nombre} anonimizada de forma irreversible.` });
+      await cargar();
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    setBusy(false);
+  };
   const limpiar = () => { setEditando(null); setForm(VACIO_RESIDENTE); setErrores({}); };
   const nuevo = () => { limpiar(); setMsg(null); };
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
@@ -80,9 +114,33 @@ function Residentes({ api, data }) {
           <tr key={r.id} className={r.activo ? "" : "inactivo"}>
             <td>{r.nombre}</td><td>{r.rut}</td><td className="n">{r.unidad}</td>
             <td>{ROLES[r.rol] || r.rol}</td><td>{r.activo ? "Activo" : "Dado de baja"}</td>
-            <td><button className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button></td>
+            <td><button className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>
+              {api.operar && <button type="button" className="mini" onClick={() => exportarDatos(r)}>Exportar datos</button>}
+              {api.operar && r.activo && r.rol !== "superadmin" && (
+                <button type="button" className="mini" onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
+              )}
+              {api.operar && r.activo && r.rol !== "superadmin" && (
+                <button type="button" className="mini" onClick={() => setConfirmarAnon(r)}>Anonimizar</button>
+              )}</td>
           </tr>))}</tbody>
       </table>
+      {resetMfaTarget && (
+        <form className="aviso" role="dialog" aria-label="Confirmar reseteo de MFA" onSubmit={ejecutarResetMfa}>
+          <p>Resetear segundo factor (TOTP) de <b>{resetMfaTarget.nombre}</b>. Su sesión actual quedará cerrada.</p>
+          <label>Tu contraseña de administrador
+            <input type="password" value={adminPassMfa} onChange={(e) => setAdminPassMfa(e.target.value)} required autoComplete="current-password" />
+          </label>{" "}
+          <button type="submit" className="btn" disabled={busy}>Confirmar reseteo MFA</button>{" "}
+          <button type="button" className="btn sec" onClick={() => { setResetMfaTarget(null); setAdminPassMfa(""); }}>Cancelar</button>
+        </form>
+      )}
+      {confirmarAnon && (
+        <div className="aviso err" role="alertdialog" aria-label="Confirmar anonimización">
+          <p>¿Anonimizar definitivamente a <b>{confirmarAnon.nombre}</b>? Se borrarán sus datos identificables y perderá el acceso. Esta acción no se puede deshacer.</p>
+          <button type="button" className="btn peligro" disabled={busy} onClick={() => ejecutarAnonimizar(confirmarAnon)}>Confirmar anonimización</button>{" "}
+          <button type="button" className="btn sec" onClick={() => setConfirmarAnon(null)}>Cancelar</button>
+        </div>
+      )}
 
       <form className="form-admin" onSubmit={guardar} noValidate aria-labelledby="form-residente">
         <h3 id="form-residente">{editando ? "Editar residente" : "Nuevo residente"}</h3>
@@ -277,8 +335,43 @@ function Reglas({ api }) {
   );
 }
 
+function Sistema({ api }) {
+  const [diag, setDiag] = useState(null);
+  const [err, setErr] = useState("");
+  const cargar = async () => {
+    try { setDiag(await api.operar("GET", "/diagnostico")); setErr(""); }
+    catch (e) { setErr(mensajeError(e.detail ?? e.message)); }
+  };
+  useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="admin-seccion">
+      <h3>Diagnóstico operativo del edificio</h3>
+      <button type="button" className="btn sec" onClick={cargar}>Actualizar diagnóstico</button>
+      {err && <p role="alert" className="aviso err">{err}</p>}
+      {!diag && !err && <p role="status">Cargando diagnóstico…</p>}
+      {diag && (<>
+        <ul className="items">
+          <li><b>Base de datos:</b> {diag.base_de_datos} · <b>Cola:</b> {diag.cola?.modo}</li>
+          <li><b>Correo SMTP:</b> {diag.correo?.configurado ? `Configurado (${diag.correo.servidor}:${diag.correo.puerto})` : `No configurado — ${diag.correo?.motivo}`}</li>
+          <li><b>WhatsApp:</b> {diag.whatsapp?.configurado ? `Configurado (${diag.whatsapp.proveedor})` : `No configurado (${diag.whatsapp?.proveedor})`}</li>
+          <li><b>MFA privilegiado:</b> {diag.mfa?.clave_configurada ? "Clave configurada" : "Sin clave Fernet"} · {diag.mfa?.obligatorio ? "Obligatorio" : "Opcional"}</li>
+          <li><b>Pasarela de pago:</b> {diag.pasarela?.habilitada ? `${diag.pasarela.proveedor}${diag.pasarela.es_sandbox ? " (sandbox)" : ""}` : "Sin pasarela activa (usa transferencia + cartola)"}</li>
+          <li><b>DOCMIND AI:</b> {diag.docmind?.configurado ? "Conectado" : "No configurado"} · <b>Push FCM:</b> {diag.canales_extra?.push_fcm ? "Sí" : "No"} · <b>SMS Twilio:</b> {diag.canales_extra?.sms_twilio ? "Sí" : "No"}</li>
+        </ul>
+        {diag.advertencias?.length > 0 && (
+          <div className="aviso err">
+            <b>Advertencias de configuración:</b>
+            <ul>{diag.advertencias.map((a, i) => <li key={i}>{a}</li>)}</ul>
+          </div>
+        )}
+      </>)}
+    </div>
+  );
+}
+
 export default function Administracion({ api, data }) {
   const [seccion, setSeccion] = useState("residentes");
+  const secciones = api.operar ? [...SECCIONES, ["sistema", "Sistema"]] : SECCIONES;
   return (
     <div className="admin-vista">
       <header className="vista-cab">
@@ -286,7 +379,7 @@ export default function Administracion({ api, data }) {
         <p>Residentes, tags RFID y reglas del edificio. Cada cambio queda registrado; los datos dados de baja se conservan.</p>
       </header>
       <nav className="subtabs" aria-label="Sección de administración">
-        {SECCIONES.map(([k, t]) => (
+        {secciones.map(([k, t]) => (
           <button key={k} className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>{t}</button>))}
       </nav>
       {seccion === "residentes" && <Residentes api={api} data={data} />}
@@ -294,6 +387,7 @@ export default function Administracion({ api, data }) {
       {seccion === "reglas" && <Reglas api={api} />}
       {seccion === "acceso" && <AjustesAcceso api={api} />}
       {seccion === "alcance" && <PruebaAlcance api={api} />}
+      {seccion === "sistema" && api.operar && <Sistema api={api} />}
     </div>
   );
 }

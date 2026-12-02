@@ -85,6 +85,13 @@ def validar_para_arranque(cfg: Settings = settings) -> None:
             raise RuntimeError("En producción JWT_SECRET debe ser propio y tener al menos 32 caracteres")
         if cfg.database_url.startswith("sqlite"):
             raise RuntimeError("En producción no se usa SQLite: configure DATABASE_URL (PostgreSQL)")
+        if not cfg.mfa_encryption_key:
+            raise RuntimeError("En producción MFA_ENCRYPTION_KEY es obligatorio (clave Fernet para MFA de admin/superadmin)")
+        try:
+            from cryptography.fernet import Fernet
+            Fernet(cfg.mfa_encryption_key.encode())
+        except (ValueError, TypeError):
+            raise RuntimeError("MFA_ENCRYPTION_KEY debe ser una clave Fernet válida") from None
 
 
 def ahora_local() -> datetime:

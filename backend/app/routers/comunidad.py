@@ -141,6 +141,7 @@ def recibir_encomienda(edificio_id: str, body: EncomiendaIn, user: Staff, db: Se
     events.publish(db, ed.id, "encomienda.recibida",
                    {"encomienda_id": e.id, "unidad_id": u.id, "transportista": e.transportista})
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": e.id}
 
 
@@ -177,6 +178,7 @@ def entregar_encomienda(edificio_id: str, encomienda_id: int, body: EntregaIn, u
     e.retirada_por = body.retirada_por.strip()
     events.publish(db, ed.id, "encomienda.entregada", {"encomienda_id": e.id, "unidad_id": e.unidad_id})
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": e.id, "estado": e.estado, "entregada_at": _z(e.entregada_at)}
 
 
@@ -191,6 +193,8 @@ def _aviso(a: AvisoPago, unidad: str) -> dict:
 def avisar_pago(edificio_id: str, body: AvisoPagoIn, user: User, db: Session = Depends(get_db)):
     """El residente informa banco y número de operación; el administrador lo concilia."""
     ed = _ed(db, user, edificio_id)
+    if user.rol == Rol.conserje:
+        raise HTTPException(403, "Permisos insuficientes")
     u = _unidad(db, user, ed, body.unidad_id)
     if body.fecha_transferencia > hoy_local():
         raise HTTPException(422, "La fecha de la transferencia no puede ser futura")
@@ -252,6 +256,7 @@ def resolver_aviso(edificio_id: str, aviso_id: int, body: ResolverAvisoIn, user:
     else:
         a.estado = "rechazado"
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": a.id, "estado": a.estado, "excedente": excedente, "ya_conciliado": ya_conciliado}
 
 
@@ -259,6 +264,7 @@ def resolver_aviso(edificio_id: str, aviso_id: int, body: ResolverAvisoIn, user:
 @router.get("/mi-depto")
 def mi_depto(edificio_id: str, user: User, unidad_id: int | None = None, db: Session = Depends(get_db)):
     """Todo lo que el residente consulta en una pantalla: cuenta, vehículos y tags, paquetes y avisos."""
+    from ..services import payment_gateways
     ed = _ed(db, user, edificio_id)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
@@ -287,6 +293,7 @@ def mi_depto(edificio_id: str, user: User, unidad_id: int | None = None, db: Ses
                              "desde": _l(v.desde), "hasta": _l(v.hasta), "estado": v.estado.value} for v in visitas],
         "avisos_pago": [_aviso(a, u.numero) for a in avisos],
         "comunicados": listar_comunicados(edificio_id, user, False, db)[:5],
+        "pasarela": payment_gateways.pasarela_disponible(),
     }
 
 
@@ -302,7 +309,8 @@ def compartir_visita(edificio_id: str, visita_id: int, user: User, telefono: str
     _unidad(db, user, ed, v.unidad_id)
     unidad = db.get(Unidad, v.unidad_id)
     fin = f"{v.hasta:%d-%m-%Y %H:%M}"
-    texto = (f"Hola {v.nombre_visita.split()[0]}, te invito al depto {unidad.numero} de {ed.nombre}. "
+    primer_nombre = (v.nombre_visita.split() or [v.nombre_visita or "invitado"])[0]
+    texto = (f"Hola {primer_nombre}, te invito al depto {unidad.numero} de {ed.nombre}. "
              f"Tu pase es válido del {v.desde:%d-%m-%Y %H:%M} al {fin}. "
              + (f"Patente registrada: {v.patente}. " if v.patente else "")
              + f"Muestra este código en la entrada: {v.codigo_qr}")
@@ -315,10 +323,9 @@ def compartir_visita(edificio_id: str, visita_id: int, user: User, telefono: str
 @router.get("/espacios-comunes")
 def espacios_comunes(edificio_id: str, user: User, db: Session = Depends(get_db)):
     """Espacios con su tarifa, aforo y horario permitido; visibles para el residente que reserva."""
-    if (cached := cache_get(f"espacios:{edificio_id}")) is not None:
-        _ed(db, user, edificio_id)
-        return cached
     ed = _ed(db, user, edificio_id)
+    if (cached := cache_get(f"espacios:{edificio_id}")) is not None:
+        return cached
     horarios = {r.accion: r.params for r in db.scalars(select(Regla).where(
         Regla.edificio_id == ed.id, Regla.tipo == "horario", Regla.activa.is_(True)))}
     res = [{"id": e.id, "nombre": e.nombre, "tarifa": float(e.tarifa), "garantia": float(e.garantia), "aforo": e.aforo,
@@ -332,22 +339,34 @@ def espacios_comunes(edificio_id: str, user: User, db: Session = Depends(get_db)
 @router.get("/espacios-comunes/{espacio_id}/disponibilidad")
 def disponibilidad(edificio_id: str, espacio_id: int, fecha: date, user: User, db: Session = Depends(get_db)):
     """Calendario del día: franjas ya reservadas (sin datos del vecino) y horario permitido por reglamento."""
+    from ..operations_models import BloqueoEspacio
     ed = _ed(db, user, edificio_id)
     e = db.get(EspacioComun, espacio_id)
     if not e or e.edificio_id != ed.id:
         raise HTTPException(404, "Espacio no existe")
     ini = datetime.combine(fecha, datetime.min.time())
-    ocupadas = db.scalars(select(ReservaEspacio).where(
-        ReservaEspacio.espacio_id == e.id, ReservaEspacio.estado == "confirmada",
-        ReservaEspacio.desde < ini + timedelta(days=1), ReservaEspacio.hasta > ini)
+    fin = ini + timedelta(days=1)
+    ocupadas_res = db.scalars(select(ReservaEspacio).where(
+        ReservaEspacio.espacio_id == e.id, ReservaEspacio.estado.in_(("confirmada", "aprobada")),
+        ReservaEspacio.desde < fin, ReservaEspacio.hasta > ini)
         .order_by(ReservaEspacio.desde)).all()
+    bloqueos = db.scalars(select(BloqueoEspacio).where(
+        BloqueoEspacio.edificio_id == ed.id, BloqueoEspacio.espacio_id == e.id,
+        BloqueoEspacio.desde < fin, BloqueoEspacio.hasta > ini)
+        .order_by(BloqueoEspacio.desde)).all()
+    ocupadas = sorted(
+        [{"desde": _l(r.desde), "hasta": _l(r.hasta)} for r in ocupadas_res]
+        + [{"desde": _l(b.desde), "hasta": _l(b.hasta)} for b in bloqueos],
+        key=lambda x: x["desde"],
+    )
     regla = db.scalar(select(Regla).where(Regla.edificio_id == ed.id, Regla.accion == e.accion,
                                           Regla.tipo == "horario", Regla.activa.is_(True)))
     dias = regla.params.get("dias") if regla else None
     return {"espacio": e.nombre, "fecha": fecha.isoformat(), "aforo": e.aforo, "tarifa": float(e.tarifa),
             "horario": {"desde": regla.params["desde"], "hasta": regla.params["hasta"]} if regla else None,
             "abierto": dias is None or fecha.weekday() in dias,
-            "ocupadas": [{"desde": _l(r.desde), "hasta": _l(r.hasta)} for r in ocupadas]}
+            "ocupadas": ocupadas,
+            "bloqueos": [{"desde": _l(b.desde), "hasta": _l(b.hasta), "motivo": b.motivo} for b in bloqueos]}
 
 
 @router.patch("/espacios/{espacio_id}")
@@ -359,6 +378,8 @@ def editar_espacio(edificio_id: str, espacio_id: int, body: EspacioPatch, user: 
         raise HTTPException(404, "Espacio no existe")
     if body.tarifa is not None:
         e.tarifa = body.tarifa
+    if body.garantia is not None:
+        e.garantia = body.garantia
     if body.aforo is not None:
         e.aforo = body.aforo
     db.commit()
@@ -373,6 +394,7 @@ def cobrar_intereses(edificio_id: str, body: InteresesIn, user: Admin, db: Sessi
     ed = _ed(db, user, edificio_id)
     res = finance.aplicar_intereses(db, ed.id, body.periodo, body.tasa_mensual_pct)
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return res
 
 
@@ -396,16 +418,21 @@ def resumen_finanzas(edificio_id: str, user: Admin, db: Session = Depends(get_db
 
 
 @router.post("/reservas-espacio/{reserva_id}/garantia")
-def gestionar_garantia_reserva(edificio_id: str, reserva_id: int, body: dict, user: Staff,
+def gestionar_garantia_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
                                db: Session = Depends(get_db)):
     """Gestiona garantía de reserva de espacio común (08.16): retenida, devuelta o ejecutada."""
     ed = _ed(db, user, edificio_id)
-    r = db.get(ReservaEspacio, reserva_id)
-    if not r or r.edificio_id != ed.id:
+    bloquear_edificio(db, ed.id)
+    r = db.scalar(select(ReservaEspacio).where(
+        ReservaEspacio.id == reserva_id, ReservaEspacio.edificio_id == ed.id,
+    ).with_for_update())
+    if not r:
         raise HTTPException(404, "Reserva no existe")
     estado = str(body.get("estado", "")).strip().lower()
     if estado not in ("retenida", "devuelta", "ejecutada"):
         raise HTTPException(422, "Estado de garantía inválido (retenida, devuelta o ejecutada)")
+    if estado == "ejecutada" and r.garantia_estado == "ejecutada":
+        raise HTTPException(409, "La garantía de esta reserva ya fue ejecutada")
     r.garantia_estado = estado
     espacio = db.get(EspacioComun, r.espacio_id)
     if estado == "ejecutada" and espacio and float(espacio.garantia) > 0:
@@ -419,6 +446,7 @@ def gestionar_garantia_reserva(edificio_id: str, reserva_id: int, body: dict, us
             vencimiento=hoy_local() + timedelta(days=15),
         ))
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id, "garantia_estado": r.garantia_estado}
 
 
@@ -426,23 +454,28 @@ def gestionar_garantia_reserva(edificio_id: str, reserva_id: int, body: dict, us
 def penalizar_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
                       db: Session = Depends(get_db)):
     """Aplica penalización configurable a una reserva y genera cargo (08.18)."""
-    from decimal import Decimal
+    from decimal import Decimal, InvalidOperation
     ed = _ed(db, user, edificio_id)
     r = db.get(ReservaEspacio, reserva_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Reserva no existe")
-    try:
-        monto = Decimal(str(body.get("monto", 0)))
-    except Exception:
+    raw_monto = body.get("monto")
+    if raw_monto is None or isinstance(raw_monto, bool) or (isinstance(raw_monto, str) and not raw_monto.strip()):
         raise HTTPException(422, "Monto de penalización inválido")
-    if monto <= 0:
+    try:
+        monto = Decimal(str(raw_monto).strip())
+    except (InvalidOperation, ValueError):
+        raise HTTPException(422, "Monto de penalización inválido") from None
+    if not monto.is_finite() or monto <= 0 or monto > Decimal("999999999999"):
         raise HTTPException(422, "El monto de penalización debe ser mayor a 0")
-    motivo = str(body.get("motivo", "Incumplimiento de reglamento de espacio común")).strip()[:180]
-    r.penalizacion = (r.penalizacion or Decimal("0")) + monto
+    monto = monto.quantize(Decimal("0.01"))
+    motivo = str(body.get("motivo") or "Incumplimiento de reglamento de espacio común").strip()[:180]
+    r.penalizacion = Decimal(str(r.penalizacion or 0)) + monto
     cargo = Cargo(
         edificio_id=ed.id,
         unidad_id=r.unidad_id,
         periodo=hoy_local().strftime("%Y-%m"),
+        categoria="intereses_multas",
         concepto=f"Penalización reserva #{r.id}: {motivo}",
         monto=monto,
         saldo=monto,
@@ -450,6 +483,7 @@ def penalizar_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin
     )
     db.add(cargo)
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id, "penalizacion": float(r.penalizacion), "cargo_id": cargo.id}
 
 
@@ -509,14 +543,35 @@ def estadisticas_espacios(edificio_id: str, user: Admin, db: Session = Depends(g
 @router.post("/reservas-espacio/{reserva_id}/resolver")
 def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin, db: Session = Depends(get_db)):
     """Aprueba o rechaza una reserva de espacio común (08.14)."""
-    from ..operations_models import Notificacion
+    from ..operations_models import BloqueoEspacio, Notificacion
     ed = _ed(db, user, edificio_id)
-    r = db.get(ReservaEspacio, reserva_id)
-    if not r or r.edificio_id != ed.id:
+    bloquear_edificio(db, ed.id)
+    r = db.scalar(select(ReservaEspacio).where(
+        ReservaEspacio.id == reserva_id, ReservaEspacio.edificio_id == ed.id,
+    ).with_for_update())
+    if not r:
         raise HTTPException(404, "Reserva no existe")
     decision = str(body.get("decision") or "").strip().lower()
     if decision not in ("aprobada", "rechazada", "confirmada"):
         raise HTTPException(422, "decision debe ser 'aprobada', 'confirmada' o 'rechazada'")
+    if decision in ("aprobada", "confirmada"):
+        choque = db.scalar(select(func.count(ReservaEspacio.id)).where(
+            ReservaEspacio.espacio_id == r.espacio_id,
+            ReservaEspacio.id != r.id,
+            ReservaEspacio.estado.in_(("confirmada", "aprobada")),
+            ReservaEspacio.desde < r.hasta,
+            ReservaEspacio.hasta > r.desde,
+        ))
+        if choque:
+            raise HTTPException(409, "Existe otra reserva activa en ese horario")
+        bloqueado = db.scalar(select(func.count(BloqueoEspacio.id)).where(
+            BloqueoEspacio.edificio_id == ed.id,
+            BloqueoEspacio.espacio_id == r.espacio_id,
+            BloqueoEspacio.desde < r.hasta,
+            BloqueoEspacio.hasta > r.desde,
+        ))
+        if bloqueado:
+            raise HTTPException(409, "Espacio bloqueado por mantenimiento en ese horario")
     r.estado = "confirmada" if decision in ("aprobada", "confirmada") else "rechazada"
     motivo = str(body.get("motivo") or "").strip()[:160]
     for res in db.scalars(select(Residente).where(Residente.edificio_id == ed.id, Residente.unidad_id == r.unidad_id, Residente.activo.is_(True))).all():
@@ -533,6 +588,9 @@ def listar_bloqueos_espacio(edificio_id: str, espacio_id: int, user: User, db: S
     """Lista bloqueos de mantenimiento de un espacio común (08.19)."""
     from ..operations_models import BloqueoEspacio
     ed = _ed(db, user, edificio_id)
+    esp = db.get(EspacioComun, espacio_id)
+    if not esp or esp.edificio_id != ed.id:
+        raise HTTPException(404, "Espacio no existe")
     rows = db.scalars(select(BloqueoEspacio).where(
         BloqueoEspacio.edificio_id == ed.id, BloqueoEspacio.espacio_id == espacio_id,
     ).order_by(BloqueoEspacio.desde.asc())).all()

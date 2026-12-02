@@ -52,6 +52,12 @@ class Traductor:
         if r.status_code >= 500:
             self.dedup.liberar(lectura.patente)
             return Resultado("error_backend", abrir=False, motivo=f"backend respondió {r.status_code}")
-        if r.status_code == 200 and r.json().get("abrir") is True:
-            return Resultado("enviada", abrir=True, motivo=r.json().get("motivo", ""))
+        if r.status_code == 200:
+            try:
+                data = r.json()
+            except ValueError:
+                return Resultado("error_backend", abrir=False, motivo="respuesta inválida del backend")
+            if isinstance(data, dict) and data.get("abrir") is True:
+                return Resultado("enviada", abrir=True, motivo=data.get("motivo", ""))
+            return Resultado("enviada", abrir=False, motivo="backend respondió 200")
         return Resultado("enviada", abrir=False, motivo=f"backend respondió {r.status_code}")

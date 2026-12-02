@@ -48,27 +48,33 @@ El proxy TLS, cifrado de discos, políticas de retención y revisión jurídica 
 
 ## Análisis ejecutados
 
-`npm audit`: cero vulnerabilidades en el árbol del lockfile examinado. `pip-audit -r backend/requirements.txt`:
-cero vulnerabilidades conocidas en la resolución auditada, incluidas las dependencias añadidas. El backend
-usa rangos sin lockfile: este resultado no certifica todos los entornos instalados ni futuras resoluciones.
-Escáner de secretos ampliado a archivos nuevos no ignorados: cero hallazgos al cierre. Es heurístico y no
+`npm audit --omit=dev`: cero vulnerabilidades en el árbol del lockfile examinado (`next` actualizado a `^15.5.29`).
+`pip-audit -r backend/requirements.txt`: cero vulnerabilidades conocidas en la resolución auditada inicialmente; el backend
+usa rangos sin lockfile, por lo que las instalaciones nuevas deben reevaluarse en el entorno destino.
+Escáner de secretos ampliado (`scripts/escaner_secretos.py`): cero hallazgos al cierre. Es heurístico y no
 constituye prueba de ausencia de secretos. Ruff pasó los selectores de errores usados por CI.
 
 ## Riesgos y trabajo pendiente
 
-1. No hay recuperación autoservicio de contraseñas/MFA ni códigos de emergencia; pérdida de MFA requiere
-   procedimiento operativo verificado. Respaldar MFA_ENCRYPTION_KEY separada y cifrada; perderla impide descifrar TOTP.
-2. JWT en sessionStorage queda expuesto si hay XSS. Falta política CSP integral, prueba dinámica de XSS y límites
-   de tráfico en todos los endpoints. No hay certificación de pentest, SOC 2 o ISO 27001.
-3. RBAC de cuatro roles, sin permisos delegables ni membresías múltiples. Aislamiento en aplicación, sin RLS.
-4. Auditar privilegios del operador de base, cifrado en reposo, acceso al backup y rotación de secretos en infraestructura.
-5. Auditar y retener texto libre de incidencias, comentarios, soporte, actas y documentos; el mecanismo de privacidad
-   legado todavía no realiza exportación/supresión completa de esos dominios.
-6. Los documentos dependen de DOCMIND para inspección del contenido, OCR y almacenamiento. Falta integración
-   antivirus/cuarentena. El archivo se limita por tamaño/extensión; eso no valida su seguridad interna.
-7. Outbox con entrega al menos una vez; Redis/worker local comprobados, falta failover y observabilidad de producción. Transacciones de envío
-   conservan locks mientras esperan al proveedor, por lo que deben medirse y acotarse operacionalmente.
-8. Clave compartida de los lectores legados sigue vigente; nuevo inventario no actualiza ESP32 instalados.
-9. No hay pasarela ni webhook financiero nuevo; los avisos/conciliaciones manuales no sustituyen esa verificación.
-10. Los planes no limitan scripts de administración ejecutados directamente en la base; el control está en las altas
-    de API. Las herramientas operativas requieren acceso restringido y revisión de cuotas tras importación.
+1. Recuperación autoservicio de contraseñas implementada con envío por outbox y rate limit (`429`); la pérdida de MFA
+   todavía requiere procedimiento operativo verificado y respaldo cifrado separado de `MFA_ENCRYPTION_KEY` (sin códigos
+   de emergencia).
+2. JWT en `sessionStorage` sigue expuesto si ocurriera XSS; se endurecieron cabeceras (`Permissions-Policy`,
+   `X-Permitted-Cross-Domain-Policies`, `Cache-Control: no-store` en `/saas` y `/webhooks`, sanitizador HTML en circulares
+   y CORS acotado), pero falta CSP integral y pentest externo (sin certificación SOC 2 / ISO 27001).
+3. RBAC de cuatro roles, con bloqueo para que `admin` no edite/anonimice `superadmin`, sin permisos delegables ni RLS
+   en PostgreSQL (aislamiento en aplicación).
+4. Auditar en infraestructura: privilegios del operador de base, cifrado en reposo, acceso al backup y rotación de secretos.
+5. Exportación y anonimización ampliadas a avisos, visitas recurrentes, encuestas, suscripciones push y memoria/auditoría
+   IA, más retención de errores y bitácora de portería; el texto libre de incidencias, actas y documentos aún requiere
+   criterios de retención jurídica con la comunidad.
+6. Adjuntos y documentos validan tamaño, extensión y magic bytes en servidor antes de entregar al motor documental; falta
+   escaneo antivirus/cuarentena externo para malware embebido.
+7. Outbox con entrega al menos una vez y adaptadores HTTP para Evolution API / Meta Cloud API; Redis/worker locales
+   comprobados, falta failover multi-nodo y métricas en producción.
+8. Contenedores endurecidos (`no-new-privileges`, `cap_drop: [ALL]`, `pids_limit`) y servidor LPR con límite de cuerpo e
+   inspección opcional por perfil; el hardware físico (ESP32 y cámaras LPR) sigue pendiente de validación en terreno.
+9. Pasarela de pagos (`Transbank`/`MercadoPago`/`Khipu`) integrada con webhook firmado HMAC-SHA256 e idempotencia; falta
+   contratación y pruebas en vivo con credenciales comerciales reales de cada proveedor.
+10. Los planes comerciales restringen altas por API y requieren token/credencial real; no gobiernan scripts ejecutados
+    directamente sobre la base por un operador.

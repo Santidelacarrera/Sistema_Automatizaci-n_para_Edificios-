@@ -56,3 +56,21 @@ def test_purga_estado_tecnico_de_whatsapp(db, seed):
     res = retencion.purgar(db)
     assert res["mensajes_wa"] == 1 and res["conversaciones_wa"] == 1
     assert [m.msg_id for m in db.query(MensajeWA)] == ["nuevo"] and [c.telefono for c in db.query(ConversacionWA)] == ["2"]
+
+
+def test_purga_errores_auditoria_ia_y_porteria_ampliada(db, seed):
+    from app.memory_models import AuditoriaConsultaIA
+    from app.models import Residente
+    from app.operations_models import AdjuntoOperacion, ErrorLog, RegistroPorteria
+    adm = db.query(Residente).filter_by(email="ana@x.cl").one()
+    db.add_all([
+        ErrorLog(ruta="/x", metodo="GET", edificio_id="edificio_a", mensaje="err", creado=_vieja(settings.retencion_eventos_dias + 2)),
+        AuditoriaConsultaIA(edificio_id="edificio_a", residente_id=adm.id, rol="admin", pregunta_sanitizada="q", modo_respuesta="rag", creado=_vieja(settings.retencion_eventos_dias + 2)),
+        RegistroPorteria(edificio_id="edificio_a", tipo="delivery", nombre="Repartidor Viejo", rut="11-1", empresa="Correos", registrado_por=adm.id, entrada=_vieja(settings.retencion_visitas_dias + 2)),
+        AdjuntoOperacion(edificio_id="edificio_a", entidad="porteria_visita", entidad_id=1, nombre_archivo="a.png", mime_type="image/png", contenido_b64="YQ==", autorizado_por=adm.id, creado=_vieja(settings.retencion_visitas_dias + 2)),
+    ])
+    db.flush()
+    res = retencion.purgar(db)
+    assert res["errores_log"] == 1 and res["auditoria_ia"] == 1
+    assert res["porteria_anonimizados"] == 1 and res["adjuntos_porteria"] == 1
+    assert db.query(RegistroPorteria).one().nombre == "[eliminado]"

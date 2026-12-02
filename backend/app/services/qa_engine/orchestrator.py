@@ -10,7 +10,7 @@ from ...memory_models import (
     FragmentoConocimiento,
     FuenteConocimiento,
 )
-from ...models import Comunicado, Edificio, EspacioComun, Unidad
+from ...models import Comunicado, Edificio, EspacioComun, Rol, Unidad
 from ...operations_models import Asamblea, Documento, Incidencia, ReglamentoInterno
 from ...security import Principal
 from .. import llm
@@ -164,10 +164,16 @@ def responder_pregunta(
     unidad_id_restringida: int | None = None,
     sesion_uuid: str | None = None,
     guardar_memoria: bool = True,
+    solo_publico: bool = False,
 ) -> dict:
     """Pipeline completo: Guardrails -> Sesión -> Expansión -> Híbrido+Rerank -> Memoria -> Zero-Hallucination."""
     bloqueado, motivo_bloq = detectar_prompt_injection(pregunta, edificio_id)
-    filtros = {"edificio_id": edificio_id, "rol": user.rol.value, "unidad_id_restringida": unidad_id_restringida}
+    filtros = {
+        "edificio_id": edificio_id,
+        "rol": user.rol.value,
+        "unidad_id_restringida": unidad_id_restringida,
+        "solo_publico": solo_publico,
+    }
     if bloqueado:
         db.add(AuditoriaConsultaIA(
             edificio_id=edificio_id, residente_id=user.residente_id, rol=user.rol.value,
@@ -190,7 +196,9 @@ def responder_pregunta(
 
     # Pre-filtro estricto por edificio y alcance de usuario
     q_frag = select(FragmentoConocimiento).where(FragmentoConocimiento.edificio_id == edificio_id)
-    if unidad_id_restringida is not None:
+    if solo_publico:
+        q_frag = q_frag.where(FragmentoConocimiento.publico_comunidad.is_(True))
+    elif unidad_id_restringida is not None:
         q_frag = q_frag.where(
             (FragmentoConocimiento.publico_comunidad.is_(True)) | (FragmentoConocimiento.unidad_id == unidad_id_restringida)
         )
@@ -207,14 +215,18 @@ def responder_pregunta(
     vec_q = calcular_embedding(exp["pregunta_resuelta"], tokens_extra=exp["tokens_expandidos"])
     hits = recuperar_y_rerankear(fragmentos, exp["tokens_base"], exp["tokens_expandidos"], vec_q, top_k=5)
 
-    mems_ep = buscar_memorias_episodicas(db, edificio_id, exp["tokens_expandidos"], unidad_id_restringida, limite=4)
-    mems_ent = buscar_memorias_entidad(db, edificio_id, exp["tokens_expandidos"], unidad_id_restringida, limite=4)
+    mems_ep = buscar_memorias_episodicas(
+        db, edificio_id, exp["tokens_expandidos"], unidad_id_restringida, limite=4, solo_publico=solo_publico,
+    )
+    mems_ent = buscar_memorias_entidad(
+        db, edificio_id, exp["tokens_expandidos"], unidad_id_restringida, limite=4, solo_publico=solo_publico,
+    )
 
-    # Analítica operativa solo cuando la consulta toca finanzas/morosidad/incidencias o pide análisis
+    # Analítica operativa solo cuando la consulta toca finanzas/morosidad/incidencias y no es conserje ni solo público
     toks_set = set(exp["tokens_expandidos"])
     es_financiera_u_operativa = bool(toks_set & {"morosidad", "deuda", "saldo", "caja", "incidencia", "presupuesto", "circular"})
     analisis_datos = None
-    if es_financiera_u_operativa:
+    if es_financiera_u_operativa and not solo_publico and user.rol != Rol.conserje:
         analisis_datos = llm.responder_consulta(db, edificio_id, exp["pregunta_resuelta"], unidad_id_restringida)
 
     fuentes_out = [

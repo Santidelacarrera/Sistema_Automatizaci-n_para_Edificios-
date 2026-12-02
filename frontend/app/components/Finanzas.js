@@ -3,7 +3,7 @@ import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
 import { Morosidad, Resumen } from "./Morosidad";
 
-const SECCIONES = [["gastos", "Gastos comunes"], ["cartola", "Cartola bancaria"], ["circular", "Circular"], ["medidores", "Medidores"], ["mora", "Mora e intereses"]];
+const SECCIONES = [["gastos", "Gastos comunes"], ["cartola", "Cartola bancaria"], ["circular", "Circular"], ["medidores", "Medidores"], ["mora", "Mora e intereses"], ["extras", "Multas y Fondo"]];
 const mesActual = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
 const FILA = () => ({ k: Math.random().toString(36).slice(2), concepto: "", monto: "", tipo: "ordinario", base: "coeficiente", servicio: "agua" });
 
@@ -204,6 +204,10 @@ function Medidores({ api, unidades }) {
   const [err, setErr] = useState({});
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [compPeriodoA, setCompPeriodoA] = useState(mesActual());
+  const [compPeriodoB, setCompPeriodoB] = useState(mesActual());
+  const [comparativa, setComparativa] = useState(null);
+  const [errComp, setErrComp] = useState(null);
   const enviar = async (e) => {
     e.preventDefault(); setMsg(null);
     const x = {};
@@ -219,21 +223,144 @@ function Medidores({ api, unidades }) {
     } catch (x2) { setMsg({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
     setBusy(false);
   };
+  const compararConsumos = async (e) => {
+    e.preventDefault();
+    if (!api.operar) return;
+    setBusy(true); setErrComp(null);
+    try {
+      setComparativa(await api.operar("GET", `/medidores/comparar?periodo_a=${encodeURIComponent(compPeriodoA)}&periodo_b=${encodeURIComponent(compPeriodoB)}`));
+    } catch (x2) { setErrComp({ ok: false, t: mensajeError(x2.detail ?? x2.message) }); }
+    setBusy(false);
+  };
   return (
-    <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="me-titulo">
-      <h3 id="me-titulo">Lectura de medidor</h3>
-      <p className="ayuda">Las lecturas del mes se usan al generar los gastos que se reparten por consumo.</p>
-      <div className="grid-form">
-        <Campo id="me-depto" label="Departamento" error={err.unidad_id}>
-          <select id="me-depto" value={f.unidad_id} onChange={(e) => setF({ ...f, unidad_id: e.target.value })} aria-invalid={!!err.unidad_id}><option value="">Elegir…</option>{orden.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}</select>
-        </Campo>
-        <Campo id="me-periodo" label="Mes" error={err.periodo}><input id="me-periodo" type="month" value={f.periodo} onChange={(e) => setF({ ...f, periodo: e.target.value })} aria-invalid={!!err.periodo} /></Campo>
-        <Campo id="me-serv" label="Servicio"><select id="me-serv" value={f.servicio} onChange={(e) => setF({ ...f, servicio: e.target.value })}><option value="agua">Agua</option><option value="gas">Gas</option><option value="calefaccion">Calefacción</option></select></Campo>
-        <Campo id="me-cons" label="Consumo" error={err.consumo}><input id="me-cons" type="number" min="0" step="0.001" value={f.consumo} onChange={(e) => setF({ ...f, consumo: e.target.value })} aria-invalid={!!err.consumo} /></Campo>
-      </div>
-      <div className="acciones"><button className="btn" disabled={busy}>Guardar lectura</button></div>
+    <div className="seccion-vista">
+      <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="me-titulo">
+        <h3 id="me-titulo">Lectura de medidor</h3>
+        <p className="ayuda">Las lecturas del mes se usan al generar los gastos que se reparten por consumo.</p>
+        <div className="grid-form">
+          <Campo id="me-depto" label="Departamento" error={err.unidad_id}>
+            <select id="me-depto" value={f.unidad_id} onChange={(e) => setF({ ...f, unidad_id: e.target.value })} aria-invalid={!!err.unidad_id}><option value="">Elegir…</option>{orden.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}</select>
+          </Campo>
+          <Campo id="me-periodo" label="Mes" error={err.periodo}><input id="me-periodo" type="month" value={f.periodo} onChange={(e) => setF({ ...f, periodo: e.target.value })} aria-invalid={!!err.periodo} /></Campo>
+          <Campo id="me-serv" label="Servicio"><select id="me-serv" value={f.servicio} onChange={(e) => setF({ ...f, servicio: e.target.value })}><option value="agua">Agua</option><option value="gas">Gas</option><option value="calefaccion">Calefacción</option></select></Campo>
+          <Campo id="me-cons" label="Consumo" error={err.consumo}><input id="me-cons" type="number" min="0" step="0.001" value={f.consumo} onChange={(e) => setF({ ...f, consumo: e.target.value })} aria-invalid={!!err.consumo} /></Campo>
+        </div>
+        <div className="acciones"><button className="btn" disabled={busy}>Guardar lectura</button></div>
+        <Aviso msg={msg} />
+      </form>
+      {api.operar && (
+        <section className="form-admin" style={{ marginTop: "1rem" }} aria-labelledby="me-comp">
+          <h3 id="me-comp">Comparar consumos entre períodos</h3>
+          <form className="grid-form" onSubmit={compararConsumos}>
+            <Campo id="me-pa" label="Período A"><input id="me-pa" type="month" value={compPeriodoA} onChange={(e) => setCompPeriodoA(e.target.value)} required /></Campo>
+            <Campo id="me-pb" label="Período B"><input id="me-pb" type="month" value={compPeriodoB} onChange={(e) => setCompPeriodoB(e.target.value)} required /></Campo>
+            <div className="acciones"><button className="btn sec" disabled={busy}>Comparar</button></div>
+          </form>
+          <Aviso msg={errComp} />
+          {comparativa && (comparativa.comparativa.length === 0 ? <p className="vacio">Sin lecturas registradas para esos períodos.</p> : (
+            <table className="tabla" style={{ marginTop: "0.75rem" }}>
+              <thead><tr><th>Servicio</th><th className="der">{comparativa.periodo_a}</th><th className="der">{comparativa.periodo_b}</th><th className="der">Variación</th></tr></thead>
+              <tbody>{comparativa.comparativa.map((c) => (
+                <tr key={c.tipo}><td>{c.tipo}</td><td className="der">{c.periodo_a}</td><td className="der">{c.periodo_b}</td><td className="der">{c.variacion > 0 ? `+${c.variacion}` : c.variacion}</td></tr>
+              ))}</tbody>
+            </table>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function MultasYFondo({ api, unidades, onChange }) {
+  const orden = useMemo(() => [...unidades].sort((a, b) => a.numero.localeCompare(b.numero)), [unidades]);
+  const [multa, setMulta] = useState({ unidad_id: "", monto: "", motivo: "" });
+  const [fondo, setFondo] = useState(null);
+  const [movFondo, setMovFondo] = useState({ tipo: "ingreso", monto: "", concepto: "" });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const cargarFondo = async () => {
+    if (!api.operar) return;
+    try { setFondo(await api.operar("GET", "/finanzas/fondo-reserva")); } catch {}
+  };
+  useEffect(() => { cargarFondo(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!api.operar) {
+    return <p className="vacio">Multas y fondo de reserva requieren conexión al servidor.</p>;
+  }
+
+  const aplicarMulta = async (e) => {
+    e.preventDefault(); setMsg(null); setBusy(true);
+    try {
+      const r = await api.operar("POST", "/finanzas/multas", {
+        unidad_id: Number(multa.unidad_id),
+        monto: Number(multa.monto),
+        motivo: multa.motivo.trim(),
+      });
+      setMulta({ unidad_id: "", monto: "", motivo: "" });
+      setMsg({ ok: true, t: `Multa aplicada (${clp(r.monto)}): ${r.concepto}.` });
+      onChange();
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    setBusy(false);
+  };
+
+  const registrarFondo = async (e) => {
+    e.preventDefault(); setMsg(null); setBusy(true);
+    try {
+      await api.operar("POST", "/finanzas/fondo-reserva", {
+        tipo: movFondo.tipo,
+        monto: Number(movFondo.monto),
+        concepto: movFondo.concepto.trim() || "Movimiento fondo de reserva",
+      });
+      setMovFondo({ tipo: "ingreso", monto: "", concepto: "" });
+      setMsg({ ok: true, t: "Movimiento del fondo de reserva registrado." });
+      await cargarFondo();
+    } catch (x) { setMsg({ ok: false, t: mensajeError(x.detail ?? x.message) }); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="seccion-vista">
+      <form className="form-admin" onSubmit={aplicarMulta} aria-labelledby="mf-multa">
+        <h3 id="mf-multa">Aplicar multa a unidad</h3>
+        <div className="grid-form">
+          <Campo id="mf-depto" label="Departamento multado">
+            <select id="mf-depto" value={multa.unidad_id} onChange={(e) => setMulta({ ...multa, unidad_id: e.target.value })} required>
+              <option value="">Elegir…</option>{orden.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
+            </select>
+          </Campo>
+          <Campo id="mf-monto" label="Monto multa (CLP)"><input id="mf-monto" type="number" min="1" step="1" value={multa.monto} onChange={(e) => setMulta({ ...multa, monto: e.target.value })} required /></Campo>
+          <Campo id="mf-motivo" label="Motivo de multa"><input id="mf-motivo" value={multa.motivo} onChange={(e) => setMulta({ ...multa, motivo: e.target.value })} maxLength={180} required /></Campo>
+        </div>
+        <div className="acciones"><button className="btn" disabled={busy}>Aplicar multa</button></div>
+      </form>
+
+      <section className="form-admin" aria-labelledby="mf-fondo" style={{ marginTop: "1rem" }}>
+        <h3 id="mf-fondo">Fondo de reserva</h3>
+        {fondo && <p className="ayuda">Saldo actual: <b>{clp(fondo.saldo)}</b> · Aportes: {clp(fondo.aportes)} · Egresos: {clp(fondo.egresos)}</p>}
+        <form onSubmit={registrarFondo}>
+          <div className="grid-form">
+            <Campo id="fr-tipo" label="Tipo de movimiento">
+              <select id="fr-tipo" value={movFondo.tipo} onChange={(e) => setMovFondo({ ...movFondo, tipo: e.target.value })}>
+                <option value="ingreso">Aporte (ingreso)</option>
+                <option value="egreso">Uso (egreso)</option>
+              </select>
+            </Campo>
+            <Campo id="fr-monto" label="Monto fondo (CLP)"><input id="fr-monto" type="number" min="1" step="1" value={movFondo.monto} onChange={(e) => setMovFondo({ ...movFondo, monto: e.target.value })} required /></Campo>
+            <Campo id="fr-concepto" label="Concepto fondo"><input id="fr-concepto" value={movFondo.concepto} onChange={(e) => setMovFondo({ ...movFondo, concepto: e.target.value })} maxLength={180} required /></Campo>
+          </div>
+          <div className="acciones"><button className="btn sec" disabled={busy}>Registrar en fondo</button></div>
+        </form>
+        {fondo?.movimientos?.length > 0 && (
+          <ul className="items compacta" style={{ marginTop: "0.75rem" }}>
+            {fondo.movimientos.slice(0, 10).map((m) => (
+              <li key={m.id}>{m.fecha} · <b>{m.tipo === "ingreso" ? "+" : "-"}{clp(m.monto)}</b> · {m.concepto}</li>
+            ))}
+          </ul>
+        )}
+      </section>
       <Aviso msg={msg} />
-    </form>
+    </div>
   );
 }
 
@@ -248,6 +375,7 @@ export default function Finanzas({ api, data, onChange }) {
       <header className="vista-cab">
         <h2>Finanzas</h2>
         <p>Genere los gastos comunes del mes, concilie pagos con la cartola y avise a los residentes.</p>
+        {api.descargar && <button type="button" className="btn sec" onClick={() => api.descargar("/finanzas/resumen.pdf", "resumen-finanzas.pdf").catch((e) => setErrCarga(mensajeError(e.detail ?? e.message)))}>Descargar resumen financiero PDF</button>}
       </header>
       <div className="subtabs" role="tablist" aria-label="Secciones de finanzas">
         {SECCIONES.map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "tab on" : "tab"} onClick={() => setSec(k)}>{t}</button>)}
@@ -258,6 +386,7 @@ export default function Finanzas({ api, data, onChange }) {
       {sec === "circular" && <Circular api={api} />}
       {sec === "medidores" && <Medidores api={api} unidades={data.unidades} />}
       {sec === "mora" && (<div className="seccion-vista"><Resumen api={api} refresco={0} /><Morosidad api={api} onChange={onChange} /></div>)}
+      {sec === "extras" && <MultasYFondo api={api} unidades={data.unidades} onChange={onChange} />}
     </div>
   );
 }

@@ -6,6 +6,7 @@ aquí sólo se traducen a códigos HTTP: 422 dato inválido, 409 duplicado o con
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,9 +16,10 @@ from .. import validacion
 from ..db import get_db
 from ..models import Edificio, EspacioComun, Regla, Residente, Rol, Tag, Unidad
 from ..models import EstadoTag, Evento, Vehiculo
+from ..operations_models import SegundoFactor
 from ..schemas import (AjustesAccesoIn, PruebaAlcanceIn, ReglaIn, ReglaPatch, ResidenteIn, ResidentePatch, TagIn,
                        TagMotivo, TagPatch, TagReasignar, TagVincular)
-from ..security import Principal, hash_clave_dispositivo, require_roles, tenant_of
+from ..security import Principal, hash_clave_dispositivo, require_roles, tenant_of, verify_password
 from ..services import administracion, privacidad
 from ..services.administracion import AdminError
 
@@ -94,6 +96,8 @@ def editar_residente(edificio_id: str, residente_id: int, body: ResidentePatch, 
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")
+    if r.rol == Rol.superadmin and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Solo un superadministrador puede modificar esta cuenta")
     try:
         administracion.editar_residente(db, ed, r, _cambios(body, excluir=("password",)), body.password)
     except AdminError as e:
@@ -130,7 +134,10 @@ def _tag_del_edificio(db: Session, ed: Edificio, tag_id: int) -> Tag:
 @router.post("/tags/{tag_id}/activar")
 def activar_tag(edificio_id: str, tag_id: int, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
-    t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id), EstadoTag.activo.value)
+    try:
+        t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id), EstadoTag.activo.value)
+    except AdminError as e:
+        _responder_error(db, e)
     db.commit()
     return {"id": t.id, "estado": t.estado}
 
@@ -139,8 +146,11 @@ def activar_tag(edificio_id: str, tag_id: int, user: Admin, db: Session = Depend
 def perder_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: Session = Depends(get_db)):
     """Marca el sticker como perdido: deja de abrir desde la siguiente lectura."""
     ed = _ed(db, user, edificio_id)
-    t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
-                                          EstadoTag.perdido.value, body.motivo)
+    try:
+        t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
+                                              EstadoTag.perdido.value, body.motivo)
+    except AdminError as e:
+        _responder_error(db, e)
     db.commit()
     return {"id": t.id, "estado": t.estado}
 
@@ -148,8 +158,11 @@ def perder_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: 
 @router.post("/tags/{tag_id}/bloquear")
 def bloquear_tag(edificio_id: str, tag_id: int, body: TagMotivo, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
-    t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
-                                          EstadoTag.bloqueado.value, body.motivo)
+    try:
+        t = administracion.cambiar_estado_tag(db, ed, _tag_del_edificio(db, ed, tag_id),
+                                              EstadoTag.bloqueado.value, body.motivo)
+    except AdminError as e:
+        _responder_error(db, e)
     db.commit()
     return {"id": t.id, "estado": t.estado}
 
@@ -321,9 +334,37 @@ def anonimizar_residente(edificio_id: str, residente_id: int, user: Admin, db: S
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")
+    if r.rol == Rol.superadmin and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Solo un superadministrador puede anonimizar esta cuenta")
     if r.id == user.residente_id:
         raise HTTPException(409, "No puede anonimizar su propia cuenta")
     privacidad.anonimizar(db, r)
     db.add(Evento(edificio_id=ed.id, tipo="privacidad.anonimizacion", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"ok": True}
+
+
+class MfaResetIn(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
+@router.post("/residentes/{residente_id}/mfa/reset")
+def resetear_mfa_residente(edificio_id: str, residente_id: int, body: MfaResetIn, user: Admin, db: Session = Depends(get_db)):
+    """Resetea el segundo factor (TOTP) de un usuario tras verificar contraseña del administrador."""
+    ed = _ed(db, user, edificio_id)
+    r = db.get(Residente, residente_id)
+    if not r or r.edificio_id != ed.id:
+        raise HTTPException(404, "Residente no existe")
+    if r.rol == Rol.superadmin and user.rol != Rol.superadmin:
+        raise HTTPException(403, "Permisos insuficientes")
+    actor = db.get(Residente, user.residente_id)
+    if not actor or not verify_password(body.password, actor.password_hash):
+        raise HTTPException(401, "Confirme su contraseña para resetear el segundo factor")
+    factor = db.get(SegundoFactor, r.id)
+    if factor:
+        db.delete(factor)
+    r.session_version += 1
+    db.add(Evento(edificio_id=ed.id, tipo="residente.mfa_reseteado",
+                  payload={"residente_id": r.id, "por": user.residente_id}))
+    db.commit()
+    return {"ok": True, "residente_id": r.id, "mfa_activo": False}

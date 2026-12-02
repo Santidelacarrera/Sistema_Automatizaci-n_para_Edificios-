@@ -1,6 +1,7 @@
 const api = process.env.NEXT_PUBLIC_API_URL || "";
 let origenApi = "";
 try { origenApi = api ? new URL(api).origin : ""; } catch { /* URL inválida: sólo mismo origen */ }
+const wsApi = origenApi ? origenApi.replace(/^http/, "ws") : "";
 
 // Next inyecta scripts en línea para hidratar, por eso 'unsafe-inline' en script-src; el resto es estricto.
 const csp = [
@@ -9,7 +10,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src 'self' ${origenApi}`.trim(),
+  `connect-src 'self' ws: wss: ${origenApi} ${wsApi}`.trim(),
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

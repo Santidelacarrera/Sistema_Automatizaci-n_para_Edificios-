@@ -1,13 +1,53 @@
 """Correo masivo: plantillas HTML personalizadas y envío SMTP/SES."""
-import smtplib
 from email.message import EmailMessage
 from html import escape
+from html.parser import HTMLParser
+import smtplib
 from string import Template
 
 from ..config import settings
 from .resultado import ENVIADO, ERROR, NO_CONFIGURADO, ResultadoEnvio
 
 CANAL = "correo"
+
+_HTML_PERMITIDO = {"p", "br", "b", "strong", "i", "em", "u", "ul", "ol", "li", "h2", "h3", "h4", "blockquote", "hr", "span", "div"}
+_HTML_VACIO = {"br", "hr"}
+_HTML_BLOQUEADO = {"script", "style", "iframe", "object", "embed", "form"}
+
+
+class _SanitizadorHTML(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.partes: list[str] = []
+        self.ocultar = 0
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in _HTML_BLOQUEADO:
+            self.ocultar += 1
+            return
+        if self.ocultar == 0 and t in _HTML_PERMITIDO:
+            self.partes.append(f"<{t}>")
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in _HTML_BLOQUEADO:
+            self.ocultar = max(0, self.ocultar - 1)
+            return
+        if self.ocultar == 0 and t in _HTML_PERMITIDO and t not in _HTML_VACIO:
+            self.partes.append(f"</{t}>")
+
+    def handle_data(self, data):
+        if self.ocultar == 0:
+            self.partes.append(escape(data))
+
+
+def sanitizar_html(html_sucio: str) -> str:
+    """Allowlist de etiquetas HTML seguras sin atributos; elimina scripts, iframes y manejadores inline."""
+    parser = _SanitizadorHTML()
+    parser.feed(html_sucio or "")
+    parser.close()
+    return "".join(parser.partes)
 
 PLANTILLA_GASTO_COMUN = Template("""<html><body style="font-family:Arial,sans-serif">
 <h2>$edificio — Gastos comunes $periodo</h2>
@@ -21,8 +61,10 @@ PLANTILLA_CIRCULAR = Template("""<html><body style="font-family:Arial,sans-serif
 
 
 def render(plantilla: Template, **ctx) -> str:
-    return plantilla.safe_substitute({k: escape(str(v)) for k, v in ctx.items() if k != "cuerpo"} |
-                                     ({"cuerpo": ctx["cuerpo"]} if "cuerpo" in ctx else {}))
+    limpio = {k: escape(str(v)) for k, v in ctx.items() if k != "cuerpo"}
+    if "cuerpo" in ctx:
+        limpio["cuerpo"] = sanitizar_html(str(ctx["cuerpo"]))
+    return plantilla.safe_substitute(limpio)
 
 
 def configurado() -> bool:

@@ -15,6 +15,7 @@ from ..models import (AccesoLog, Cargo, Edificio, Encomienda, EspacioComun, Esta
 from ..schemas import PagoIn, RecordatorioIn, VehiculoIn
 from ..security import Principal, require_roles, tenant_of
 from ..services import access, cobranza, diagnostico as diag, finance
+from ..services.cache import cache_invalidate
 from ..services.transactions import bloquear_edificio
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["panel"])
@@ -112,6 +113,7 @@ def baja_vehiculo(edificio_id: str, vehiculo_id: int, user: Admin, db: Session =
     if not v or v.edificio_id != ed.id:
         raise HTTPException(404, "Vehículo no existe")
     v.activo = False
+    v.tag_id = None
     db.commit()
     return {"ok": True}
 
@@ -151,6 +153,7 @@ def registrar_pago(edificio_id: str, body: PagoIn, user: Admin, db: Session = De
     events.publish(db, ed.id, "pago.conciliado",
                    {"unidad_id": u.id, "monto": body.monto, "deuda": finance.deuda_unidad(db, u.id)})
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"duplicado": False, "excedente": excedente}
 
 

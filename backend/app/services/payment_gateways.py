@@ -11,23 +11,70 @@ Nunca ejecuta cobros reales sin credenciales configuradas ni simula éxito cuand
 import hashlib
 import hmac
 import secrets
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import HTTPException
 
-from ..config import settings
+from ..config import hoy_local, settings, utcnow
 
 PROVEEDORES = ("sandbox", "transbank", "mercadopago", "khipu")
 
 
+def pasarela_disponible() -> dict:
+    """Devuelve las pasarelas realmente operativas según configuración y entorno."""
+    proveedores: list[str] = []
+    if settings.transbank_commerce_code and settings.transbank_api_key:
+        proveedores.append("transbank")
+    if settings.mercadopago_access_token:
+        proveedores.append("mercadopago")
+    if settings.khipu_api_key:
+        proveedores.append("khipu")
+    if settings.entorno != "produccion":
+        proveedores.append("sandbox")
+    pref = (settings.payment_gateway_default or "").lower()
+    activo = pref if pref in proveedores else (proveedores[0] if proveedores else None)
+    return {
+        "habilitada": bool(activo),
+        "proveedor": activo,
+        "proveedores": proveedores,
+        "es_sandbox": activo == "sandbox",
+    }
+
+
+def _origenes_retorno_permitidos() -> set[tuple[str, str]]:
+    origenes: set[tuple[str, str]] = set()
+    for origen in settings.cors_origins.split(","):
+        origen = origen.strip().rstrip("/")
+        if not origen:
+            continue
+        p = urlparse(origen)
+        if p.scheme in ("http", "https") and p.netloc:
+            origenes.add((p.scheme.lower(), p.netloc.lower()))
+    return origenes
+
+
 def _validar_url_retorno(url: str) -> str:
+    origenes = _origenes_retorno_permitidos()
     if not url:
+        for origen in settings.cors_origins.split(","):
+            origen = origen.strip().rstrip("/")
+            p = urlparse(origen)
+            if p.scheme in ("http", "https") and p.netloc:
+                return f"{origen}/mi-depto"
         return "http://localhost:3000/mi-depto"
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    parsed = urlparse(url.strip())
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not netloc:
         raise HTTPException(422, "URL de retorno inválida")
-    return url
+    permitido = (scheme, netloc) in origenes or (
+        settings.entorno != "produccion" and host in ("localhost", "127.0.0.1")
+    )
+    if not permitido:
+        raise HTTPException(422, "URL de retorno no permitida")
+    return url.strip()
 
 
 def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: float,
@@ -136,6 +183,7 @@ def crear_transaccion(proveedor: str, orden_compra: str, sesion_id: str, monto: 
 def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, resultado_sandbox: str = "autorizada") -> dict:
     """Confirma el estado de una transacción con el proveedor y verifica el monto."""
     monto_entero = int(round(float(monto_esperado)))
+    tok_url = quote(str(token), safe="")
     if proveedor == "sandbox":
         if settings.entorno == "produccion":
             raise HTTPException(503, "Sandbox deshabilitado en producción")
@@ -151,7 +199,7 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
         try:
             with httpx.Client(timeout=15, follow_redirects=False) as client:
                 r = client.put(
-                    f"{base}/rswebpaytransaction/api/webpay/v1.2/transactions/{token}",
+                    f"{base}/rswebpaytransaction/api/webpay/v1.2/transactions/{tok_url}",
                     headers={
                         "Tbk-Api-Key-Id": settings.transbank_commerce_code,
                         "Tbk-Api-Key-Secret": settings.transbank_api_key,
@@ -177,7 +225,7 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
         try:
             with httpx.Client(timeout=15, follow_redirects=False) as client:
                 r = client.get(
-                    f"https://api.mercadopago.com/v1/payments/{token}",
+                    f"https://api.mercadopago.com/v1/payments/{tok_url}",
                     headers={"Authorization": f"Bearer {settings.mercadopago_access_token}"},
                 )
                 r.raise_for_status()
@@ -198,7 +246,7 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
         try:
             with httpx.Client(timeout=15, follow_redirects=False) as client:
                 r = client.get(
-                    f"https://payment-api.khipu.com/v3/payments/{token}",
+                    f"https://payment-api.khipu.com/v3/payments/{tok_url}",
                     headers={"x-api-key": settings.khipu_api_key},
                 )
                 r.raise_for_status()
@@ -223,3 +271,45 @@ def verificar_firma_webhook(cuerpo: bytes, firma_header: str | None) -> bool:
     esperada = hmac.new(settings.payment_webhook_secret.encode(), cuerpo, hashlib.sha256).hexdigest()
     limpia = firma_header.strip().removeprefix("sha256=")
     return hmac.compare_digest(esperada, limpia)
+
+
+def liquidar_transaccion(db, tx, actor_id: int | None = None) -> None:
+    """Asienta en forma idempotente el pago y movimiento contable de una transacción autorizada."""
+    from sqlalchemy import select
+    from ..models import Pago
+    from ..operations_models import MovimientoContable
+    from .reconciliation import _aplicar
+
+    if tx.estado != "autorizada":
+        return
+    ref = f"pasarela:{tx.proveedor}:{tx.orden_compra}"[:80]
+    previo = db.scalar(select(Pago).where(Pago.edificio_id == tx.edificio_id, Pago.ref_banco == ref))
+    if previo:
+        tx.pago_id = previo.id
+        return
+    pago = Pago(
+        edificio_id=tx.edificio_id, unidad_id=tx.unidad_id, monto=tx.monto,
+        fecha=hoy_local(), referencia=f"Pago {tx.proveedor} {tx.orden_compra} ({tx.codigo_autorizacion})",
+        ref_banco=ref, conciliado=True,
+    )
+    db.add(pago)
+    db.flush()
+    _aplicar(db, tx.unidad_id, float(tx.monto), pago)
+    tx.pago_id = pago.id
+    db.add(MovimientoContable(
+        edificio_id=tx.edificio_id, fecha=hoy_local(), periodo=hoy_local().strftime("%Y-%m"),
+        tipo="ingreso", categoria="cobranza_pasarela", cuenta_debe="caja_banco",
+        cuenta_haber="cuentas_por_cobrar", concepto=f"Cobro pasarela {tx.orden_compra}",
+        monto=tx.monto, estado="confirmado", unidad_id=tx.unidad_id, pago_id=pago.id,
+        creado_por=actor_id or tx.residente_id,
+    ))
+
+
+def confirmar_y_liquidar(db, tx, resultado_sandbox: str = "autorizada", actor_id: int | None = None) -> None:
+    """Confirma una transacción iniciada ante la pasarela y la liquida si queda autorizada."""
+    res = confirmar_transaccion(tx.proveedor, tx.token_pasarela, float(tx.monto), resultado_sandbox)
+    tx.estado = res["estado"]
+    tx.codigo_autorizacion = res.get("codigo_autorizacion", "")
+    tx.confirmado_at = utcnow()
+    if tx.estado == "autorizada":
+        liquidar_transaccion(db, tx, actor_id=actor_id)

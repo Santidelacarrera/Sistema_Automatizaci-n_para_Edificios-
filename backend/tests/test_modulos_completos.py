@@ -132,6 +132,67 @@ def test_pasarela_pago_sandbox_transbank_y_aislamiento(client, seed, db, monkeyp
     assert float(db.get(Unidad, uid).saldo_favor) == 25000.0
 
 
+def test_pasarela_disponible_confirmar_token_y_webhook(client, seed, db, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    from app.services import payment_gateways
+
+    # En producción sin credenciales no hay pasarela habilitada; en desarrollo sí hay sandbox
+    monkeypatch.setattr(settings, "entorno", "produccion")
+    monkeypatch.setattr(settings, "transbank_commerce_code", "")
+    monkeypatch.setattr(settings, "transbank_api_key", "")
+    monkeypatch.setattr(settings, "mercadopago_access_token", "")
+    monkeypatch.setattr(settings, "khipu_api_key", "")
+    assert payment_gateways.pasarela_disponible()["habilitada"] is False
+
+    # Con Transbank en producción aparece habilitada y no es sandbox
+    monkeypatch.setattr(settings, "transbank_commerce_code", "597055555532")
+    monkeypatch.setattr(settings, "transbank_api_key", "clave-integracion")
+    disp = payment_gateways.pasarela_disponible()
+    assert disp["habilitada"] is True and disp["proveedor"] == "transbank" and disp["es_sandbox"] is False
+
+    monkeypatch.setattr(settings, "entorno", "desarrollo")
+    residente = login(client, "edificio_a", "beto@x.cl")
+    otro_res = login(client, "edificio_b", "carla@x.cl")
+    assert "pasarela" in ok(client.get(BASE + "/mi-depto", headers=residente))
+
+    real_client = httpx.Client
+    tokens = iter(["tbk_ret_999", "tbk_wh_888"])
+    def handler(req):
+        if req.method == "POST":
+            return httpx.Response(200, json={"token": next(tokens), "url": "https://webpay3gint.transbank.cl/pay"})
+        return httpx.Response(200, json={"status": "AUTHORIZED", "response_code": 0, "amount": 15000, "authorization_code": "9090"})
+    monkeypatch.setattr("app.services.payment_gateways.httpx.Client",
+                        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+
+    tx = ok(client.post(BASE + "/pagos/pasarela/iniciar", headers=residente, json={
+        "proveedor": "transbank", "monto": 15000, "idempotencia": "ret-1",
+    }), 201)
+    assert client.post("/edificios/edificio_b/pagos/pasarela/confirmar-token", headers=otro_res,
+                       json={"token": tx["token_pasarela"]}).status_code == 404
+    conf = ok(client.post(BASE + "/pagos/pasarela/confirmar-token", headers=residente,
+                          json={"token": tx["token_pasarela"]}))
+    assert conf["estado"] == "autorizada" and conf["pago_id"] is not None
+
+    # Webhook firmado con HMAC-SHA256
+    tx2 = ok(client.post(BASE + "/pagos/pasarela/iniciar", headers=residente, json={
+        "proveedor": "transbank", "monto": 15000, "idempotencia": "wh-1",
+    }), 201)
+    body_bytes = json.dumps({"token_ws": tx2["token_pasarela"]}).encode()
+    assert client.post("/webhooks/pagos/transbank", content=body_bytes,
+                       headers={"Content-Type": "application/json", "X-Signature": "invalida"}).status_code == 401
+    monkeypatch.setattr(settings, "payment_webhook_secret", "secreto-webhook-test-32-caracteres-ok")
+    sig = hmac.new(settings.payment_webhook_secret.encode(), body_bytes, hashlib.sha256).hexdigest()
+    w1 = ok(client.post("/webhooks/pagos/transbank", content=body_bytes,
+                        headers={"Content-Type": "application/json", "X-Signature": f"sha256={sig}"}))
+    assert w1["estado"] == "autorizada" and w1["pago_id"] is not None
+    # Reenvío idempotente
+    w2 = ok(client.post("/webhooks/pagos/transbank", content=body_bytes,
+                        headers={"Content-Type": "application/json", "X-Signature": sig}))
+    assert w2["pago_id"] == w1["pago_id"]
+
+
 def test_personal_asistencia_registros_comunidad_y_compromisos_asamblea(client, seed, db):
     admin = login(client, "edificio_a", "ana@x.cl")
     residente = login(client, "edificio_a", "beto@x.cl")

@@ -72,6 +72,16 @@ def validar_residente(db: Session, ed: Edificio, datos: dict, actual: Residente 
     rut = validacion.rut_normalizar(rut_crudo) if cambia("rut") else datos["rut"]
     if cambia("rut") and _rut_ocupado(db, ed.id, rut, actual.id if actual else None):
         raise AdminError(f"El RUT {validacion.rut_formato(rut)} ya está registrado en este edificio", 409)
+    if cambia("email") and email:
+        q_mail = select(Residente.id).where(
+            Residente.edificio_id == ed.id,
+            func.lower(Residente.email) == email.lower(),
+            Residente.activo.is_(True),
+        )
+        if actual is not None:
+            q_mail = q_mail.where(Residente.id != actual.id)
+        if db.scalar(q_mail):
+            raise AdminError("Ese correo ya está registrado en este edificio", 409)
     if cambia("unidad_id"):
         _unidad_del_edificio(db, ed.id, datos["unidad_id"])
     if actual and actual.rol == Rol.admin and actual.activo and (rol != Rol.admin or not datos.get("activo", True)):
@@ -149,6 +159,23 @@ def validar_y_guardar_regla(db: Session, ed: Edificio, regla, cambios: dict):
     return regla
 
 
+def _verificar_limite_tags_vehiculares(db: Session, ed: Edificio, unidad_id: int, excluir_tag_id: int | None = None) -> None:
+    u = db.get(Unidad, unidad_id, with_for_update=True)
+    if not u or u.edificio_id != ed.id:
+        raise AdminError("El departamento no existe en este edificio", 404)
+    limite = min(u.estacionamientos, ed.max_estac_por_unidad)
+    q = select(func.count(Tag.id)).where(
+        Tag.unidad_id == unidad_id,
+        Tag.tipo == TipoTag.vehicular,
+        Tag.estado == "activo",
+    )
+    if excluir_tag_id is not None:
+        q = q.where(Tag.id != excluir_tag_id)
+    usados = db.scalar(q) or 0
+    if usados >= limite:
+        raise AdminError(f"La unidad ya tiene {usados} tag(s) vehicular(es) (máx. {limite})", 409)
+
+
 def vincular_sticker(db: Session, ed: Edificio, tag: Tag, vehiculo_id: int) -> Tag:
     """Asocia el sticker a una patente del mismo departamento. Un sticker sirve para un solo vehículo."""
     v = db.get(Vehiculo, vehiculo_id)
@@ -160,7 +187,7 @@ def vincular_sticker(db: Session, ed: Edificio, tag: Tag, vehiculo_id: int) -> T
         raise AdminError("El vehículo está dado de baja", 422)
     if v.tag_id is not None and v.tag_id != tag.id:
         raise AdminError("Ese vehículo ya tiene otro sticker: desvincúlalo primero", 409)
-    otro = db.scalar(select(Vehiculo).where(Vehiculo.tag_id == tag.id, Vehiculo.id != v.id))
+    otro = db.scalar(select(Vehiculo).where(Vehiculo.tag_id == tag.id, Vehiculo.id != v.id, Vehiculo.activo.is_(True)))
     if otro is not None:
         raise AdminError(f"El sticker ya está asociado a la patente {otro.patente}: desvincúlalo primero", 409)
     v.tag_id = tag.id
@@ -180,6 +207,8 @@ def desvincular_sticker(db: Session, ed: Edificio, tag: Tag) -> Tag:
 def cambiar_estado_tag(db: Session, ed: Edificio, tag: Tag, estado: str, motivo: str = "") -> Tag:
     """Activa, marca perdido o bloquea un sticker. Queda en la bitácora; surte efecto en la siguiente lectura."""
     anterior = tag.estado
+    if estado == "activo" and anterior != "activo" and tag.tipo == TipoTag.vehicular:
+        _verificar_limite_tags_vehiculares(db, ed, tag.unidad_id, excluir_tag_id=tag.id)
     tag.estado = estado
     db.add(Evento(edificio_id=ed.id, tipo="tag.estado",
                   payload={"tag_id": tag.id, "de": anterior, "a": estado, "motivo": motivo[:200]}))
@@ -191,16 +220,21 @@ def reasignar_tag(db: Session, ed: Edificio, tag: Tag, unidad_id: int, residente
                   vehiculo_id: int | None) -> Tag:
     """Pasa el sticker a otro departamento. El vehículo que lo tenía queda sin sticker."""
     _unidad_del_edificio(db, ed.id, unidad_id)
+    if tag.tipo == TipoTag.vehicular and tag.estado == "activo" and unidad_id != tag.unidad_id:
+        _verificar_limite_tags_vehiculares(db, ed, unidad_id, excluir_tag_id=tag.id)
     if residente_id is not None:
         r = db.get(Residente, residente_id)
         if not r or r.edificio_id != ed.id or r.unidad_id != unidad_id:
             raise AdminError("El residente debe pertenecer al departamento de destino", 422)
-    for v in db.scalars(select(Vehiculo).where(Vehiculo.tag_id == tag.id)):
-        v.tag_id = None
     if vehiculo_id is not None:
         v = db.get(Vehiculo, vehiculo_id)
         if not v or v.edificio_id != ed.id or v.unidad_id != unidad_id or not v.activo:
             raise AdminError("El vehículo debe ser activo y del departamento de destino", 422)
+        if v.tag_id is not None and v.tag_id != tag.id:
+            raise AdminError("Ese vehículo ya tiene otro sticker: desvincúlalo primero", 409)
+    for v_old in db.scalars(select(Vehiculo).where(Vehiculo.tag_id == tag.id)):
+        v_old.tag_id = None
+    if vehiculo_id is not None:
         v.tag_id = tag.id
     anterior = tag.unidad_id
     tag.unidad_id, tag.residente_id = unidad_id, residente_id

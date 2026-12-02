@@ -70,11 +70,24 @@ def test_produccion_con_sqlite_no_arranca():
 
 
 def test_produccion_con_secretos_propios_arranca_y_desarrollo_siempre():
+    from cryptography.fernet import Fernet
     validar_para_arranque(Settings(entorno="produccion", jwt_secret="x" * 40,
-                                   database_url="postgresql+psycopg://usuario:clave@host/db"))
+                                   database_url="postgresql+psycopg://usuario:clave@host/db",
+                                   mfa_encryption_key=Fernet.generate_key().decode()))
     validar_para_arranque(Settings(entorno="desarrollo"))
     with pytest.raises(RuntimeError, match="ENTORNO"):
         validar_para_arranque(Settings(entorno="pruebas"))
+
+
+def test_produccion_sin_mfa_key_o_invalida_no_arranca():
+    with pytest.raises(RuntimeError, match="MFA_ENCRYPTION_KEY"):
+        validar_para_arranque(Settings(entorno="produccion", jwt_secret="x" * 40,
+                                       database_url="postgresql+psycopg://usuario:clave@host/db",
+                                       mfa_encryption_key=""))
+    with pytest.raises(RuntimeError, match="MFA_ENCRYPTION_KEY"):
+        validar_para_arranque(Settings(entorno="produccion", jwt_secret="x" * 40,
+                                       database_url="postgresql+psycopg://usuario:clave@host/db",
+                                       mfa_encryption_key="clave-no-fernet"))
 
 
 def test_cors_se_lee_de_la_configuracion(monkeypatch):

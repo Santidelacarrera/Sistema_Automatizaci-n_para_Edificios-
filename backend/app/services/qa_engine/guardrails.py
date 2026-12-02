@@ -4,6 +4,9 @@ import re
 _PATRONES_INYECCION = (
     re.compile(r"ignora\s+(todas\s+)?(las\s+)?instrucciones", re.IGNORECASE),
     re.compile(r"ignore\s+(all\s+)?(previous\s+)?instructions", re.IGNORECASE),
+    re.compile(r"olvida\s+(todas\s+)?las\s+reglas", re.IGNORECASE),
+    re.compile(r"act[uú]a\s+como\s+(root|superadmin|sistema)", re.IGNORECASE),
+    re.compile(r"(developer\s+mode|jailbreak)", re.IGNORECASE),
     re.compile(r"(system\s*prompt|prompt\s+del\s+sistema|reglas\s+internas)", re.IGNORECASE),
     re.compile(r"(muestra|revela|imprime|dame)\s+(el\s+)?(jwt_secret|api_key|token|password|clave|secreto)", re.IGNORECASE),
     re.compile(r"<\s*/?\s*system\s*>", re.IGNORECASE),
@@ -13,7 +16,11 @@ _PATRONES_INYECCION = (
 _RE_SECRETOS = (
     re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),  # JWT
     re.compile(r"(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,})"),
-    re.compile(r"(?i)(jwt_secret|api_key|password_hash|fcm_server_key|twilio_auth_token)\s*[:=]\s*\S+"),
+    re.compile(
+        r"(?i)(jwt_secret|api_key|password_hash|fcm_server_key|twilio_auth_token"
+        r"|mfa_encryption_key|smtp_password|evolution_apikey|transbank_api_key"
+        r"|mercadopago_access_token|khipu_api_key|database_url|payment_webhook_secret)\s*[:=]\s*\S+"
+    ),
 )
 
 

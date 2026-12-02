@@ -19,7 +19,7 @@ export default function Visitas({ visitas, data, api }) {
     <div className="visitas-vista">
       <header className="vista-cab">
         <h2>Visitas</h2>
-        <p>{ed.cupos_visitas - ed.cupos_ocupados} de {ed.cupos_visitas} cupos de visita libres ahora. Una reserva se libera sola si la visita no llega dentro de la tolerancia.</p>
+        <p>{Math.max(0, ed.cupos_visitas - ed.cupos_ocupados)} de {ed.cupos_visitas} cupos de visita libres ahora. Una reserva se libera sola si la visita no llega dentro de la tolerancia.</p>
       </header>
       {visitas.length === 0 && <p className="vacio">No hay visitas reservadas para hoy.</p>}
       {error && <p role="alert" className="aviso err">{error}</p>}

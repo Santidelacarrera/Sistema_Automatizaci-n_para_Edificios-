@@ -39,8 +39,8 @@ def limpiar(texto: str, secretos: list[str]) -> str:
 
 
 def _secretos(cfg) -> list[str]:
-    extra = [cfg.jwt_secret, cfg.evolution_apikey, cfg.smtp_password, cfg.anthropic_api_key,
-             cfg.whatsapp_webhook_token]
+    extra = [cfg.jwt_secret, cfg.mfa_encryption_key, cfg.evolution_apikey, cfg.smtp_password,
+             cfg.anthropic_api_key, cfg.whatsapp_webhook_token]
     if cfg.database_url:
         try:
             url = make_url(cfg.database_url)
@@ -51,14 +51,26 @@ def _secretos(cfg) -> list[str]:
 
 
 def chequear_jwt(cfg) -> Resultado:
-    from app.config import JWT_POR_DEFECTO, validar_para_arranque
+    from app.config import JWT_POR_DEFECTO
     if cfg.jwt_secret == JWT_POR_DEFECTO:
         return Resultado("Clave de sesiones (JWT_SECRET)", FALLO, "Es el valor de ejemplo. Ejecute el asistente para generar uno.")
-    try:
-        validar_para_arranque(cfg)
-    except RuntimeError as e:
-        return Resultado("Clave de sesiones (JWT_SECRET)", FALLO, str(e))
+    if cfg.entorno == "produccion" and len(cfg.jwt_secret) < 32:
+        return Resultado("Clave de sesiones (JWT_SECRET)", FALLO, "En producción JWT_SECRET debe tener al menos 32 caracteres.")
     return Resultado("Clave de sesiones (JWT_SECRET)", OK, f"largo {len(cfg.jwt_secret)} caracteres")
+
+
+def chequear_mfa(cfg) -> Resultado:
+    nombre = "Clave MFA (MFA_ENCRYPTION_KEY)"
+    if not cfg.mfa_encryption_key:
+        if cfg.entorno == "produccion":
+            return Resultado(nombre, FALLO, "Obligatoria en producción para el segundo factor de administradores.")
+        return Resultado(nombre, NO_CONFIGURADO, "Sin MFA_ENCRYPTION_KEY (opcional en desarrollo).")
+    try:
+        from cryptography.fernet import Fernet
+        Fernet(cfg.mfa_encryption_key.encode())
+    except (ValueError, TypeError):
+        return Resultado(nombre, FALLO, "No es una clave Fernet válida. Genere una con configurar_entorno.py.")
+    return Resultado(nombre, OK, "clave Fernet válida")
 
 
 def chequear_webhook(cfg) -> Resultado:
@@ -199,7 +211,7 @@ def chequear_anthropic(cfg) -> Resultado:
 
 
 def verificar_todo(cfg) -> list[Resultado]:
-    return [chequear_jwt(cfg), chequear_webhook(cfg), chequear_base(cfg), chequear_migraciones(cfg),
+    return [chequear_jwt(cfg), chequear_mfa(cfg), chequear_webhook(cfg), chequear_base(cfg), chequear_migraciones(cfg),
             chequear_redis(cfg), chequear_smtp(cfg), chequear_evolution(cfg), chequear_anthropic(cfg)]
 
 

@@ -11,15 +11,15 @@ from sqlalchemy.orm import Session
 
 from ..config import utcnow
 from ..db import get_db
-from ..models import Edificio, IntentoLogin, Residente
+from ..models import Edificio, Evento, IntentoLogin, Residente
 from ..operation_schemas import ActivoIn, Entrada
 from ..operations_models import ComandoAcceso, Dispositivo
 from ..security import hash_clave_dispositivo, verify_password
-from ..services.transactions import bloquear_edificio
 from .operaciones import Admin, auditar, edificio, ficha, recurso
 from .auth import _bloqueado
 
 router = APIRouter(tags=["iot-laboratorio"])
+device_router = APIRouter(tags=["iot-laboratorio"])
 BASE = "/edificios/{edificio_id}/dispositivos"
 DEVICE = "/api/v1/{edificio_id}/dispositivos/{dispositivo_id}"
 
@@ -47,7 +47,6 @@ class ConfirmacionIn(Entrada):
 
 
 def autenticar(edificio_id: str, dispositivo_id: int, x_device_key: str | None = Header(None), db: Session = Depends(get_db)):
-    bloquear_edificio(db, edificio_id)
     ed = db.get(Edificio, edificio_id)
     d = db.scalar(select(Dispositivo).where(Dispositivo.id == dispositivo_id, Dispositivo.edificio_id == edificio_id))
     if not ed or not ed.activo or not d or not d.activo or not x_device_key or not hmac.compare_digest(
@@ -146,19 +145,21 @@ def historial(edificio_id: str, dispositivo_id: int, user: Admin, db: Session = 
         select(ComandoAcceso).where(ComandoAcceso.dispositivo_id == d.id).order_by(ComandoAcceso.id.desc()).limit(100))]
 
 
-@router.post(DEVICE + "/heartbeat")
+@device_router.post(DEVICE + "/heartbeat")
 def heartbeat(body: HeartbeatIn, d: Dispositivo = Depends(autenticar), db: Session = Depends(get_db)):
     d.ultima_comunicacion, d.firmware, d.bateria = utcnow(), body.firmware, body.bateria
     db.commit()
     return {"ok": True, "laboratorio": d.laboratorio}
 
 
-@router.post(DEVICE + "/comandos/obtener")
+@device_router.post(DEVICE + "/comandos/obtener")
 def obtener(d: Dispositivo = Depends(autenticar), db: Session = Depends(get_db)):
     if not d.laboratorio:
         raise HTTPException(409, "Protocolo remoto habilitado sólo para laboratorio")
+    db.scalar(select(Dispositivo.id).where(Dispositivo.id == d.id).with_for_update())
     for c in db.scalars(select(ComandoAcceso).where(ComandoAcceso.dispositivo_id == d.id,
-                                                  ComandoAcceso.estado.in_(["pendiente", "entregado"])).order_by(ComandoAcceso.id)):
+                                                  ComandoAcceso.estado.in_(["pendiente", "entregado"]))
+                        .order_by(ComandoAcceso.id).with_for_update()):
         if c.expira <= utcnow():
             c.estado = "expirado"
         elif c.estado == "pendiente":
@@ -170,13 +171,19 @@ def obtener(d: Dispositivo = Depends(autenticar), db: Session = Depends(get_db))
     return {"comando": None}
 
 
-@router.post(DEVICE + "/comandos/{comando_id}/confirmar")
+@device_router.post(DEVICE + "/comandos/{comando_id}/confirmar")
 def confirmar(comando_id: int, body: ConfirmacionIn, d: Dispositivo = Depends(autenticar), db: Session = Depends(get_db)):
-    c = db.scalar(select(ComandoAcceso).where(ComandoAcceso.id == comando_id, ComandoAcceso.dispositivo_id == d.id))
+    c = db.scalar(select(ComandoAcceso).where(ComandoAcceso.id == comando_id,
+                                              ComandoAcceso.dispositivo_id == d.id).with_for_update())
     if not c or not hmac.compare_digest(body.nonce, c.nonce):
         raise HTTPException(404, "Comando no autorizado")
     if c.estado != "entregado" or c.expira <= utcnow():
         raise HTTPException(409, "Comando expirado o ya confirmado")
     c.estado, c.confirmado = body.estado, utcnow()
+    db.add(Evento(
+        edificio_id=d.edificio_id,
+        tipo="dispositivo.comando_confirmado",
+        payload={"dispositivo_id": d.id, "comando_id": c.id, "estado": c.estado},
+    ))
     db.commit()
     return {"id": c.id, "estado": c.estado, "laboratorio": True}

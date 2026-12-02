@@ -97,6 +97,15 @@ def test_generar_secreto_cumple_el_minimo():
     assert len(s) >= 32 and ce.validar_jwt(s) is None
 
 
+def test_generar_y_validar_clave_fernet():
+    from cryptography.fernet import Fernet
+    k = ce.generar_clave_fernet()
+    assert ce.validar_fernet(k) is None
+    Fernet(k.encode())
+    assert ce.validar_fernet("invalida")
+    assert ce.validar_fernet("")
+
+
 def test_normaliza_cadena_de_supabase_y_agrega_ssl():
     url, avisos = ce.normalizar_database_url(URL_BD)
     assert url.startswith("postgresql+psycopg://postgres.abcdefgh:")
@@ -231,10 +240,16 @@ def test_vuelve_a_preguntar_si_la_url_es_invalida(tmp_path):
 
 
 def test_produccion_exige_base_y_jwt_propio(tmp_path):
-    respuestas = dict(RESPUESTAS_BASE, ENTORNO="produccion", DATABASE_URL=["", URL_BD])
+    respuestas = dict(RESPUESTAS_BASE, ENTORNO="produccion", DATABASE_URL=["", URL_BD], DOMINIO="panel.mi.cl")
     consola = Consola(respuestas)
     assert ce.ejecutar(consola, ruta_env=tmp_path / ".env", raiz=tmp_path, produccion_por_defecto=True) == 0
     assert any("obligatoria" in l for l in consola.salida)
+    contenido = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "MFA_ENCRYPTION_KEY=" in contenido
+    assert "DOMINIO=panel.mi.cl" in contenido
+    # La clave generada no debe imprimirse en claro en consola
+    clave_mfa = [l.split("=", 1)[1] for l in contenido.splitlines() if l.startswith("MFA_ENCRYPTION_KEY=")][0]
+    assert clave_mfa not in consola.texto_completo()
 
 
 def test_cancelar_en_el_resumen_no_escribe(tmp_path):

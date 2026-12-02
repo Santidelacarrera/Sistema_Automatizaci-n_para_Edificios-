@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { apiHasBackend, cerrarSesion, client, confirmarMfa, crearEdificio, demoSession, editarEdificio, listarEdificios, login, prepararMfa, session } from "../lib/api";
+import { apiHasBackend, cerrarSesion, client, confirmarMfa, confirmarRecuperacion, crearEdificio, demoSession, editarEdificio, listarEdificios, login, prepararMfa, session, solicitarRecuperacion } from "../lib/api";
 import Operaciones from "./components/Operaciones";
 import Comercial from "./components/Comercial";
 import Administracion from "./components/Administracion";
@@ -24,13 +24,26 @@ const ES_SUPERADMIN = (sess) => !sess.demo && sess.rol === "superadmin";
 function Login({ onOk }) {
   const [f, setF] = useState({ edificio_id: "", email: "", password: "" });
   const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const [codigo, setCodigo] = useState("");
   const [setup, setSetup] = useState(null);
+  const [recModo, setRecModo] = useState(null); // null | "solicitar" | "confirmar"
+  const [recToken, setRecToken] = useState("");
+  const [nuevaPass, setNuevaPass] = useState("");
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true); setErr("");
+    e.preventDefault(); setBusy(true); setErr(""); setInfo("");
     try {
-      if (setup) { onOk(await confirmarMfa(setup.token, codigo)); }
+      if (recModo === "solicitar") {
+        const res = await solicitarRecuperacion(f.edificio_id.trim(), f.email.trim());
+        setInfo(res.mensaje);
+        if (res.token_desarrollo) setRecToken(res.token_desarrollo);
+        setRecModo("confirmar");
+      } else if (recModo === "confirmar") {
+        await confirmarRecuperacion(recToken.trim(), nuevaPass);
+        setInfo("Contraseña actualizada. Ya puede iniciar sesión.");
+        setRecModo(null); setRecToken(""); setNuevaPass(""); setF((x) => ({ ...x, password: "" }));
+      } else if (setup) { onOk(await confirmarMfa(setup.token, codigo)); }
       else {
         const s = await login(f.edificio_id.trim(), f.email.trim(), f.password, codigo);
         if (s.mfa_setup_required) {
@@ -49,15 +62,29 @@ function Login({ onOk }) {
       </div>
       <form className="entrada-form" onSubmit={submit}>
         <h1>Fachada</h1>
-        <p>Administre accesos, patentes, visitas y cobranza de su edificio.</p>
-        {apiHasBackend() && (<>
+        <p>{recModo ? "Recupere el acceso a su cuenta." : "Administre accesos, patentes, visitas y cobranza de su edificio."}</p>
+        {apiHasBackend() && !recModo && (<>
           <label>Edificio<input value={f.edificio_id} onChange={(e) => setF({ ...f, edificio_id: e.target.value })} placeholder="edificio_a" required /></label>
           <label>Correo<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoComplete="username" /></label>
           <label>Contraseña<input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required autoComplete="current-password" /></label>
           {setup && <div className="aviso"><p>Agregue esta clave a su aplicación autenticadora y confirme el código de seis dígitos para proteger la cuenta.</p><code className="gestion-recibo">{setup.secreto}</code></div>}
           <label>Código de autenticador{!setup && " (si está activo)"}<input value={codigo} onChange={(e) => setCodigo(e.target.value)} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required={Boolean(setup)} /></label>
           <button className="btn" disabled={busy}>Entrar</button>
+          <button type="button" className="mini" onClick={() => { setRecModo("solicitar"); setErr(""); setInfo(""); }}>¿Olvidaste tu contraseña?</button>
         </>)}
+        {apiHasBackend() && recModo === "solicitar" && (<>
+          <label>Edificio<input value={f.edificio_id} onChange={(e) => setF({ ...f, edificio_id: e.target.value })} placeholder="edificio_a" required /></label>
+          <label>Correo<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoComplete="username" /></label>
+          <button className="btn" disabled={busy}>Enviar código de recuperación</button>
+          <button type="button" className="mini" onClick={() => { setRecModo(null); setErr(""); setInfo(""); }}>Volver al inicio de sesión</button>
+        </>)}
+        {apiHasBackend() && recModo === "confirmar" && (<>
+          <label>Código de recuperación<input value={recToken} onChange={(e) => setRecToken(e.target.value)} required /></label>
+          <label>Nueva contraseña<input type="password" value={nuevaPass} onChange={(e) => setNuevaPass(e.target.value)} minLength={8} required autoComplete="new-password" /></label>
+          <button className="btn" disabled={busy}>Cambiar contraseña</button>
+          <button type="button" className="mini" onClick={() => { setRecModo(null); setErr(""); setInfo(""); }}>Volver al inicio de sesión</button>
+        </>)}
+        {info && <p role="status" className="aviso ok">{info}</p>}
         {err && <p role="alert" className="aviso err">{err}</p>}
         <button type="button" className="btn sec" onClick={() => onOk(demoSession())}>Ver con datos de ejemplo</button>
       </form>
@@ -133,6 +160,31 @@ function Panel({ sess: sesionInicial, onSalir }) {
 
   useEffect(() => { setData(null); setSel(null); cargar(); const t = setInterval(cargar, 10000); return () => clearInterval(t); }, [cargar]);
 
+  // Sincronización en tiempo real por WebSocket; el polling de 10 s permanece activo como respaldo.
+  useEffect(() => {
+    if (sess.demo || !sess.token || typeof WebSocket === "undefined" || typeof window === "undefined") return undefined;
+    const base = (process.env.NEXT_PUBLIC_API_URL || window.location.origin).replace(/^http/, "ws").replace(/\/$/, "");
+    let ws = null;
+    let keepalive = null;
+    try {
+      ws = new WebSocket(`${base}/ws/edificios/${encodeURIComponent(edificioId)}?token=${encodeURIComponent(sess.token)}`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg?.tipo && msg.tipo !== "conectado" && msg.tipo !== "pong") cargar();
+        } catch { /* ignorar mensajes no JSON */ }
+      };
+      ws.onerror = () => {};
+      keepalive = setInterval(() => {
+        try { if (ws?.readyState === WebSocket.OPEN) ws.send("ping"); } catch {}
+      }, 30000);
+    } catch { /* fallback silencioso al polling de 10 s */ }
+    return () => {
+      if (keepalive) clearInterval(keepalive);
+      try { ws?.close(); } catch {}
+    };
+  }, [edificioId, sess.demo, sess.token, cargar]);
+
   // Al cambiar de sección se refresca al tiro: el portón y la cobranza no deben mostrar datos de hace 10 s.
   useEffect(() => { cargar(); }, [vista]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -163,7 +215,7 @@ function Panel({ sess: sesionInicial, onSalir }) {
           </label>)}
         <div className="busqueda-global">
           <input type="search" aria-label="Búsqueda global" placeholder="Buscar depto, residente, documento…"
-            value={busqueda} onChange={(e) => setBusqueda(e.target.value)} />
+            value={busqueda} onChange={(e) => setBusqueda(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setResultadosBusq(null); }} />
           {resultadosBusq && (
             <div className="busqueda-resultados">
               {resultadosBusq.unidades?.map((uItem) => (
@@ -186,7 +238,12 @@ function Panel({ sess: sesionInicial, onSalir }) {
                   Doc: {dItem.titulo}
                 </button>
               ))}
-              {(!resultadosBusq.unidades?.length && !resultadosBusq.residentes?.length && !resultadosBusq.incidencias?.length && !resultadosBusq.documentos?.length) && (
+              {resultadosBusq.proveedores?.map((pItem) => (
+                <button key={`p-${pItem.id}`} type="button" onClick={() => { setVista("operaciones"); setBusqueda(""); setResultadosBusq(null); }}>
+                  Proveedor: {pItem.nombre}{pItem.servicio ? ` (${pItem.servicio})` : ""}
+                </button>
+              ))}
+              {(!resultadosBusq.unidades?.length && !resultadosBusq.residentes?.length && !resultadosBusq.incidencias?.length && !resultadosBusq.documentos?.length && !resultadosBusq.proveedores?.length) && (
                 <span className="busqueda-vacia">Sin coincidencias</span>
               )}
             </div>

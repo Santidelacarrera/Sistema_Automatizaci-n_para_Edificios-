@@ -45,14 +45,10 @@ class Principal:
         self.residente_id, self.edificio_id, self.rol = residente_id, edificio_id, rol
 
 
-def current_user(cred: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-                 db: Session = Depends(get_db)) -> Principal:
-    """Usuario de la petición. El rol y el estado vienen de la base, no del token: desactivar o
-    cambiar el rol de un residente surte efecto de inmediato, sin esperar a que expire el JWT."""
-    if cred is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Falta token")
+def autenticar_token(token: str, db: Session) -> Principal:
+    """Valida JWT, estado activo, revocación de sesión, MFA y estado del edificio."""
     try:
-        p = jwt.decode(cred.credentials, settings.jwt_secret, algorithms=["HS256"],
+        p = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"],
                        options={"require": ["exp", "sub"]})
         residente_id = int(p["sub"])
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
@@ -73,6 +69,15 @@ def current_user(cred: Annotated[HTTPAuthorizationCredentials | None, Depends(_b
     if r.rol != Rol.superadmin and (not ed or not ed.activo):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Edificio suspendido")
     return Principal(r.id, r.edificio_id, r.rol)
+
+
+def current_user(cred: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+                 db: Session = Depends(get_db)) -> Principal:
+    """Usuario de la petición. El rol y el estado vienen de la base, no del token: desactivar o
+    cambiar el rol de un residente surte efecto de inmediato, sin esperar a que expire el JWT."""
+    if cred is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Falta token")
+    return autenticar_token(cred.credentials, db)
 
 
 def require_roles(*roles: Rol):

@@ -48,8 +48,11 @@ class CodigoIn(Entrada):
 
 
 def verificar_bloqueo(factor):
-    if factor and factor.bloqueado_hasta and factor.bloqueado_hasta > utcnow():
-        raise HTTPException(429, "Demasiados intentos de MFA; espere 15 minutos")
+    if factor and factor.bloqueado_hasta:
+        if factor.bloqueado_hasta > utcnow():
+            raise HTTPException(429, "Demasiados intentos de MFA; espere 15 minutos")
+        factor.intentos = 0
+        factor.bloqueado_hasta = None
 
 
 @router.post("/preparar")
@@ -67,6 +70,8 @@ def preparar(body: ClaveIn, r: Residente = Depends(usuario_setup), db: Session =
             factor.bloqueado_hasta = utcnow() + timedelta(minutes=15)
         db.commit()
         raise HTTPException(401, "Credenciales inválidas")
+    factor.intentos = 0
+    factor.bloqueado_hasta = None
     if not factor.secreto_cifrado:
         factor.secreto_cifrado = cifrador().encrypt(pyotp.random_base32().encode()).decode()
     secret = secreto(factor)

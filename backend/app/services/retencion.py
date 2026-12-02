@@ -36,7 +36,9 @@ def purgar(db: Session) -> dict:
             Visita.hasta < ahora_local() - timedelta(days=settings.retencion_visitas_dias),
             Visita.nombre_visita != "[eliminado]").values(nombre_visita="[eliminado]", patente="")).rowcount
     db.flush()
-    from ..operations_models import ComandoAcceso, Notificacion, TokenRecuperacion
+    from ..memory_models import AuditoriaConsultaIA
+    from ..operations_models import (AdjuntoOperacion, ComandoAcceso, ErrorLog, Notificacion,
+                                     RegistroPorteria, TokenRecuperacion)
     res["tokens_recuperacion"] = db.execute(delete(TokenRecuperacion).where(
         TokenRecuperacion.expira < ahora - timedelta(days=1))).rowcount
     res["comandos_expirados"] = db.execute(delete(ComandoAcceso).where(
@@ -44,4 +46,17 @@ def purgar(db: Session) -> dict:
     if settings.retencion_eventos_dias > 0:
         res["notificaciones"] = db.execute(delete(Notificacion).where(
             Notificacion.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+        res["errores_log"] = db.execute(delete(ErrorLog).where(
+            ErrorLog.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+        res["auditoria_ia"] = db.execute(delete(AuditoriaConsultaIA).where(
+            AuditoriaConsultaIA.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+    if settings.retencion_visitas_dias > 0:
+        limite_vis = ahora - timedelta(days=settings.retencion_visitas_dias)
+        res["porteria_anonimizados"] = db.execute(update(RegistroPorteria).where(
+            RegistroPorteria.entrada < limite_vis, RegistroPorteria.nombre != "[eliminado]",
+        ).values(nombre="[eliminado]", rut="", empresa="")).rowcount
+        res["adjuntos_porteria"] = db.execute(delete(AdjuntoOperacion).where(
+            AdjuntoOperacion.entidad.in_(["porteria_visita", "porteria_encomienda"]),
+            AdjuntoOperacion.creado < limite_vis,
+        )).rowcount
     return res
