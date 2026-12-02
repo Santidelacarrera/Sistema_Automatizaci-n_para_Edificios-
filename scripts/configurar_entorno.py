@@ -146,8 +146,16 @@ def validar_puerto(valor: str) -> str | None:
 
 def validar_dominio(valor: str) -> str | None:
     d = re.sub(r"^https?://", "", (valor or "").strip(), flags=re.IGNORECASE).split("/")[0].lower()
-    if not d or " " in d or "." not in d or d == "localhost" or "ejemplo.cl" in d:
-        return "DOMINIO debe ser un dominio público real sin protocolo (ej. panel.miempresa.cl)"
+    if (not d or " " in d or ":" in d or "." not in d or d == "localhost"
+            or "ejemplo.cl" in d or "ejemplo.com" in d or "tu-dominio" in d):
+        return "DOMINIO debe ser un dominio público real sin protocolo ni puerto (ej. panel.miempresa.cl)"
+    return None
+
+
+def validar_pasarela(valor: str) -> str | None:
+    v = (valor or "").strip().lower()
+    if v not in ("transbank", "mercadopago", "khipu"):
+        return "PAYMENT_GATEWAY_DEFAULT en producción debe ser transbank, mercadopago o khipu"
     return None
 
 
@@ -155,6 +163,7 @@ def validar_dominio(valor: str) -> str | None:
 PLANTILLA = [
     "ENTORNO", "DATABASE_URL", "DB_POOL_SIZE", "DB_MAX_OVERFLOW", "DB_PASSWORD",
     "JWT_SECRET", "MFA_ENCRYPTION_KEY", "WHATSAPP_WEBHOOK_TOKEN", "CORS_ORIGINS", "DOMINIO",
+    "PAYMENT_GATEWAY_DEFAULT",
     "EVOLUTION_URL", "EVOLUTION_INSTANCE", "EVOLUTION_APIKEY",
     "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM",
     "ANTHROPIC_API_KEY",
@@ -173,6 +182,7 @@ DESCRIPCION = {
     "WHATSAPP_WEBHOOK_TOKEN": "Secreto del webhook de Evolution API (cabecera X-Webhook-Token). Lo genera el asistente.",
     "CORS_ORIGINS": "Direccion(es) del panel, separadas por coma. Ej.: http://localhost:3000",
     "DOMINIO": "Dominio publico sin https:// (ej. panel.miempresa.cl) para Caddy y Docker Compose.",
+    "PAYMENT_GATEWAY_DEFAULT": "Pasarela predeterminada en produccion (transbank | mercadopago | khipu). En desarrollo usa sandbox.",
     "EVOLUTION_URL": "Evolution API: URL donde esta instalado (sin barra final).",
     "EVOLUTION_INSTANCE": "Evolution API: nombre de la instancia de WhatsApp del edificio.",
     "EVOLUTION_APIKEY": "Evolution API: clave de administracion de la instalacion.",
@@ -421,8 +431,12 @@ def recoger_valores(entrada: Entrada, produccion_por_defecto: bool = False) -> d
             entrada, "DOMINIO público (sin https://, p. ej. panel.miempresa.cl)",
             validar_dominio, obligatorio=True,
         )
-        v["DOMINIO"] = re.sub(r"^https?://", "", dominio_bruto.strip(), flags=re.IGNORECASE).split("/")[0]
+        v["DOMINIO"] = re.sub(r"^https?://", "", dominio_bruto.strip(), flags=re.IGNORECASE).split("/")[0].lower()
         por_defecto_cors = f"https://{v['DOMINIO']}"
+        v["PAYMENT_GATEWAY_DEFAULT"] = _pedir_valido(
+            entrada, "PAYMENT_GATEWAY_DEFAULT (transbank | mercadopago | khipu)",
+            validar_pasarela, por_defecto="transbank", obligatorio=True,
+        ).strip().lower()
     else:
         por_defecto_cors = "http://localhost:3000"
     v["CORS_ORIGINS"] = entrada.texto("CORS_ORIGINS (dirección del panel, separadas por coma)", por_defecto_cors)

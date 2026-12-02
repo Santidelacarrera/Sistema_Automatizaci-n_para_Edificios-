@@ -37,6 +37,7 @@ cámara ──POST /lpr/evento──▶ traductor (puerto 8090) ──POST /api/
 | `LPR_DEDUP_SEGUNDOS` | no | `30` | |
 | `LPR_ADAPTADOR` | no | `generico` | `generico`, `hikvision` (pendiente), `dahua` (pendiente). |
 | `LPR_REDIS_URL` | no | `redis://redis:6379/1` | Vacía: deduplicación en memoria (un proceso). Con valor: ventana compartida entre réplicas (`SET NX EX`, atómico). Si Redis cae, la lectura se envía igual y decide el backend. |
+| `LPR_DIRECCION` | no | `entrada` | `entrada` \| `salida` \| vacío. Sólo para edificios con anti-passback activo (la lectura puede sobrescribirla con `"direccion"`). |
 
 Arranque (desde `backend/`):
 
@@ -83,4 +84,4 @@ cd backend && pytest tests/test_lpr.py
 ## Pendiente antes de producción
 
 - Probar con la cámara real y ajustar `LPR_CONFIANZA_MINIMA` con lecturas reales.
-- HTTPS entre cámara y traductor: en Docker Compose (`--profile lpr`), Caddy expone `https://TU-DOMINIO/lpr/evento` con TLS hacia `lpr:8090` (y `/ready` verifica configuración, backend y Redis). Si la cámara vive en la LAN sin salir a internet, usar un puente local o túnel seguro.
+- HTTPS entre cámara y traductor: en Docker Compose (`--profile lpr`), Caddy expone `https://TU-DOMINIO/lpr/evento` con TLS hacia `lpr:8090` (el diagnóstico `GET /ready` del servicio LPR vive en el puerto interno `:8090/ready` y verifica configuración, backend y Redis). Si la cámara vive en la LAN sin salir a internet, usar un puente local o túnel seguro.

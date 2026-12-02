@@ -155,6 +155,7 @@ async def pagos_webhook(
     from ..models import Evento
     from ..operations_models import TransaccionPasarela
     from ..services import payment_gateways
+    from ..services.transactions import bloquear_edificio
 
     prov = proveedor.lower()
     if prov not in ("transbank", "mercadopago", "khipu"):
@@ -168,6 +169,10 @@ async def pagos_webhook(
         raise HTTPException(422, "JSON inválido") from None
     if not isinstance(payload, dict):
         raise HTTPException(422, "Payload JSON debe ser un objeto")
+    if prov == "mercadopago":
+        tipo_evento = str(payload.get("type") or payload.get("topic") or "").strip().lower()
+        if tipo_evento and tipo_evento != "payment":
+            return {"ok": True, "ignorado": True, "tipo": tipo_evento}
     data = payload.get("data")
     token = str(payload.get("token") or payload.get("token_ws") or payload.get("payment_id")
                 or (data.get("id") if isinstance(data, dict) else None) or "").strip()
@@ -180,12 +185,12 @@ async def pagos_webhook(
         tx = db.scalar(select(TransaccionPasarela).where(
             TransaccionPasarela.proveedor == prov,
             TransaccionPasarela.token_pasarela == token,
-        ).with_for_update())
+        ))
     if not tx and orden:
         tx = db.scalar(select(TransaccionPasarela).where(
             TransaccionPasarela.proveedor == prov,
             TransaccionPasarela.orden_compra == orden,
-        ).with_for_update())
+        ))
     if not tx and prov == "mercadopago" and token and settings.mercadopago_access_token:
         import httpx
         from urllib.parse import quote
@@ -201,15 +206,19 @@ async def pagos_webhook(
                         tx = db.scalar(select(TransaccionPasarela).where(
                             TransaccionPasarela.proveedor == "mercadopago",
                             TransaccionPasarela.orden_compra == ext_ref,
-                        ).with_for_update())
+                        ))
         except Exception:
             tx = None
     if not tx:
         raise HTTPException(404, "Transacción no encontrada")
     if tx.estado == "iniciada":
-        payment_gateways.confirmar_y_liquidar(db, tx, payment_id=(token if prov == "mercadopago" else ""))
-        db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
-                      payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
-        db.commit()
-        cache_invalidate(f"dash:{tx.edificio_id}")
+        # Mismo orden de bloqueo que /pagos/pasarela/* (Edificio -> TransaccionPasarela) para evitar deadlocks en PostgreSQL.
+        bloquear_edificio(db, tx.edificio_id)
+        tx = db.scalar(select(TransaccionPasarela).where(TransaccionPasarela.id == tx.id).with_for_update())
+        if tx and tx.estado == "iniciada":
+            payment_gateways.confirmar_y_liquidar(db, tx, payment_id=(token if prov == "mercadopago" else ""))
+            db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
+                          payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
+            db.commit()
+            cache_invalidate(f"dash:{tx.edificio_id}")
     return {"ok": True, "id": tx.id, "estado": tx.estado, "pago_id": tx.pago_id}

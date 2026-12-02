@@ -74,3 +74,20 @@ test("mi depto: el portal muestra datos del departamento y permite avisar un pag
   await page.getByRole("button", { name: "Avisar pago" }).click();
   await expect(page.getByRole("status").first()).toContainText("Aviso enviado");
 });
+
+test("tema oscuro/claro y barra lateral adaptable funcionan en el panel", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Ver con datos de ejemplo" }).click();
+  await page.getByRole("button", { name: "Fachada" }).waitFor();
+
+  await page.getByRole("button", { name: "Modo oscuro" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Modo claro" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  const btnSidebar = page.getByRole("button", { name: "Alternar barra lateral" });
+  await expect(btnSidebar).toHaveAttribute("aria-expanded", "true");
+  await btnSidebar.click();
+  await expect(btnSidebar).toHaveAttribute("aria-expanded", "false");
+});
+

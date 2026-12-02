@@ -1,3 +1,4 @@
+const fs = require("fs");
 const { test, expect } = require("@playwright/test");
 const API = process.env.E2E_API;
 const PASS = process.env.E2E_PASSWORD;
@@ -74,6 +75,18 @@ test("asamblea: padrón, asistencia, voto y acta con backend real", async ({ pag
     await page.getByRole("button", { name: "Cerrar votación y guardar acta" }).click();
     await expect(page.getByRole("heading", { name: "Resultados", exact: true })).toBeVisible();
     await expect(page.getByRole("row").filter({ hasText: "A favor" })).toContainText("1");
+
+    const [dlActa] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Descargar acta PDF" }).click(),
+    ]);
+    expect(fs.readFileSync(await dlActa.path()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    const [dlComite] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Descargar informe para comité PDF" }).click(),
+    ]);
+    expect(fs.readFileSync(await dlComite.path()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
   } finally { await c.close(); }
 });
 
@@ -105,7 +118,12 @@ test("contabilidad, personal y asistente IA con backend real", async ({ page }) 
   await page.getByLabel("Nombre completo").fill("Luis Conserje E2E");
   await page.getByLabel("RUT", { exact: true }).fill("12.345.678-5");
   await page.getByRole("button", { name: "Registrar trabajador" }).click();
-  await expect(page.getByText("Luis Conserje E2E")).toBeVisible();
+  const itemTrab = page.locator("li", { hasText: "Luis Conserje E2E" });
+  await expect(itemTrab).toBeVisible();
+  await itemTrab.getByRole("button", { name: "Desactivar" }).click();
+  await expect(itemTrab).toContainText("Inactivo");
+  await itemTrab.getByRole("button", { name: "Reactivar" }).click();
+  await expect(itemTrab).toContainText("Activo");
 
   await page.getByRole("button", { name: "Asistente IA", exact: true }).click();
   await expect(page.getByText("Proyección de caja a 30 días:")).toBeVisible();
@@ -151,6 +169,12 @@ test("libro de portería, encuestas y mi perfil contra backend real", async ({ p
     await expect(resPage.getByText("Encuesta limpieza E2E")).toBeVisible();
     await resPage.getByRole("button", { name: "Enviar respuesta" }).click();
     await expect(resPage.getByText("1 respuesta(s)")).toBeVisible();
+
+    const itemEnc = adminPage.locator("li", { hasText: "Encuesta limpieza E2E" });
+    await itemEnc.getByRole("button", { name: "Cerrar encuesta" }).click();
+    await expect(itemEnc).toContainText("Cerrada");
+    await itemEnc.getByRole("button", { name: "Reabrir encuesta" }).click();
+    await expect(itemEnc).toContainText("Abierta");
 
     await resPage.getByLabel("Teléfono de contacto").fill("+56 9 7777 6666");
     await resPage.getByRole("button", { name: "Guardar datos de perfil" }).click();
@@ -250,7 +274,11 @@ test("libro contable, convenios, compromisos de asamblea, auditoría y comparado
   await page.getByLabel("Monto total (CLP)", { exact: true }).fill("120000");
   await page.getByRole("button", { name: "Registrar convenio" }).click();
   await expect(page.getByText("Cambios guardados.")).toBeVisible();
-  await expect(page.getByText(/cuota\(s\)/).first()).toBeVisible();
+  const itemConv = page.locator("li", { hasText: "$120.000" }).first();
+  await expect(itemConv).toContainText("0/6 cuota(s)");
+  await itemConv.getByRole("button", { name: "Registrar cuota" }).click();
+  await expect(page.getByRole("status")).toContainText("Cuota registrada en el convenio.");
+  await expect(itemConv).toContainText("1/6 cuota(s)");
 
   // 2. Asambleas: crear borrador -> abrir detalle -> agregar compromiso -> marcar cumplido
   await page.getByRole("button", { name: "Asambleas", exact: true }).click();
@@ -324,3 +352,95 @@ test("c4 conserje oculta datos financieros/ordenes y admin registra tag EPC-96",
   await page.getByRole("button", { name: "Registrar tag", exact: true }).click();
   await expect(page.getByText("Tag registrado.")).toBeVisible();
 });
+
+test("proveedores, mantenimiento preventivo, orden de trabajo completa y automatizaciones contra backend real", async ({ page }) => {
+  await entrar(page);
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+
+  // 1. Proveedor y plan de mantenimiento preventivo
+  await page.getByRole("button", { name: "Proveedores y mantenimiento", exact: true }).click();
+  await page.getByLabel("Nombre del proveedor").fill("Mantenciones Norte E2E");
+  await page.getByLabel("RUT del proveedor").fill("76.543.210-3");
+  await page.getByLabel("Contacto").fill("contacto@norte.cl");
+  await page.getByLabel("Servicios").fill("Bombas y calderas");
+  await page.getByRole("button", { name: "Registrar proveedor" }).click();
+  await expect(page.getByText("Mantenciones Norte E2E")).toBeVisible();
+
+  await page.getByLabel("Tarea de mantenimiento").fill("Revisión bomba agua E2E");
+  await page.getByLabel("Responsable del mantenimiento").selectOption({ index: 1 });
+  await page.getByLabel("Intervalo en días").fill("30");
+  await page.getByLabel("Próxima revisión").fill("2031-06-15");
+  await page.getByRole("button", { name: "Programar mantenimiento" }).click();
+  const itemPlan = page.locator("li", { hasText: "Revisión bomba agua E2E" });
+  await expect(itemPlan).toBeVisible();
+  await itemPlan.getByRole("button", { name: "Pausar" }).click();
+  await expect(itemPlan).toContainText("Pausado");
+  await itemPlan.getByRole("button", { name: "Activar" }).click();
+  await expect(itemPlan).toContainText("Activo");
+
+  // 2. Incidencia -> Orden de trabajo -> Aprobada -> En progreso -> Terminada con evaluación
+  await page.getByRole("button", { name: "Incidencias", exact: true }).click();
+  await page.getByLabel("Título de incidencia").fill("Bomba con ruido E2E");
+  await page.getByLabel("Descripción", { exact: true }).fill("Vibración en sala de bombas.");
+  await page.getByLabel("Prioridad").selectOption("alta");
+  await page.getByRole("button", { name: "Enviar incidencia" }).click();
+  await page.getByRole("button", { name: "Bomba con ruido E2E", exact: true }).click();
+
+  await page.getByRole("combobox", { name: "Proveedor", exact: true }).selectOption({ label: "Mantenciones Norte E2E" });
+  await page.getByLabel("Trabajo a realizar").fill("Cambio de rodamientos E2E");
+  await page.getByLabel("Presupuesto (CLP)").fill("120000");
+  await page.getByRole("button", { name: "Crear orden de trabajo" }).click();
+  await expect(page.getByRole("heading", { name: /Orden #\d+ · pendiente/ })).toBeVisible();
+
+  await page.getByLabel("Acción sobre el trabajo").selectOption("aprobada");
+  await page.getByRole("button", { name: "Confirmar cambio de orden" }).click();
+  await expect(page.getByRole("heading", { name: /Orden #\d+ · aprobada/ })).toBeVisible();
+
+  await page.getByLabel("Acción sobre el trabajo").selectOption("en_progreso");
+  await page.getByRole("button", { name: "Confirmar cambio de orden" }).click();
+  await expect(page.getByRole("heading", { name: /Orden #\d+ · en_progreso/ })).toBeVisible();
+
+  await page.getByLabel("Evaluación (1 a 5)").fill("5");
+  await page.getByRole("button", { name: "Confirmar cambio de orden" }).click();
+  await expect(page.getByRole("heading", { name: /Orden #\d+ · terminada/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Proveedores y mantenimiento", exact: true }).click();
+  const itemProv = page.locator("li", { hasText: "Mantenciones Norte E2E" });
+  await expect(itemProv).toContainText("1/1 órdenes terminadas");
+  await expect(itemProv).toContainText("Eval: 5/5");
+
+  // 3. Automatizaciones
+  await page.getByRole("button", { name: "Automatizaciones", exact: true }).click();
+  await page.getByRole("button", { name: "Guardar automatizaciones" }).click();
+  await expect(page.getByRole("status")).toContainText("Cambios guardados");
+  await page.getByRole("button", { name: "Ejecutar revisión ahora" }).click();
+  await expect(page.getByRole("status")).toContainText("Reglas revisadas");
+});
+
+test("exportación CSV, presupuesto por rubro y registros de comunidad contra backend real", async ({ page }) => {
+  await entrar(page);
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+
+  const [dlCsv] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Exportar movimientos CSV" }).click(),
+  ]);
+  const csvTxt = fs.readFileSync(await dlCsv.path(), "utf8");
+  expect(csvTxt).toContain("tipo,id,unidad_id,fecha_periodo");
+
+  await page.getByRole("button", { name: "Contabilidad", exact: true }).click();
+  await page.getByLabel("Período (AAAA-MM)").fill("2031-07");
+  await page.getByLabel("Rubro").fill("aseo");
+  await page.getByLabel("Presupuesto (CLP)").fill("350000");
+  await page.getByRole("button", { name: "Guardar presupuesto" }).click();
+  await expect(page.locator("li", { hasText: "2031-07 · aseo" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Personal y comunidad", exact: true }).click();
+  await page.getByLabel("Categoría").selectOption("comite");
+  await page.getByLabel("Nombre o descripción").fill("Presidencia Comité E2E");
+  await page.getByLabel("RUT (opcional)").fill("12.345.678-5");
+  await page.getByLabel("Contacto / Detalle").fill("Depto 101");
+  await page.getByRole("button", { name: "Guardar registro" }).click();
+  await expect(page.getByText("Presidencia Comité E2E")).toBeVisible();
+});
+

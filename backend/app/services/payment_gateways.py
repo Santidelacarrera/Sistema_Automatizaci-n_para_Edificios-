@@ -233,6 +233,9 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
             raise HTTPException(503, "Respuesta de monto inválida en Transbank") from None
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto confirmado por Transbank no coincide con la orden")
+        buy_order_resp = str(data.get("buy_order") or "").strip()
+        if orden_compra and buy_order_resp and buy_order_resp != orden_compra[:26]:
+            raise HTTPException(409, "La orden confirmada por Transbank no coincide con la transacción")
         autorizada = data.get("status") == "AUTHORIZED" and data.get("response_code") == 0
         return {
             "estado": "autorizada" if autorizada else "rechazada",
@@ -275,6 +278,9 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
             raise HTTPException(503, "Respuesta de monto inválida en Mercado Pago") from None
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Mercado Pago no coincide con la orden")
+        ext_ref_resp = str(data.get("external_reference") or "").strip()
+        if orden_compra and ext_ref_resp and ext_ref_resp != orden_compra:
+            raise HTTPException(409, "La referencia externa de Mercado Pago no coincide con la orden")
         st_mp = str(data.get("status") or "").lower()
         estado_mp = "autorizada" if st_mp == "approved" else ("iniciada" if st_mp in ("pending", "in_process") else "rechazada")
         return {
@@ -304,6 +310,9 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
             raise HTTPException(503, "Respuesta de monto inválida en Khipu") from None
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Khipu no coincide con la orden")
+        tx_id_resp = str(data.get("transaction_id") or "").strip()
+        if orden_compra and tx_id_resp and tx_id_resp != orden_compra:
+            raise HTTPException(409, "La transacción informada por Khipu no coincide con la orden")
         st_kh = str(data.get("status") or "").lower()
         estado_kh = "autorizada" if st_kh == "done" else ("iniciada" if st_kh == "pending" else "rechazada")
         return {
@@ -342,7 +351,7 @@ def liquidar_transaccion(db, tx, actor_id: int | None = None) -> None:
         return
     pago = Pago(
         edificio_id=tx.edificio_id, unidad_id=tx.unidad_id, monto=tx.monto,
-        fecha=hoy_local(), referencia=f"Pago {tx.proveedor} {tx.orden_compra} ({tx.codigo_autorizacion})",
+        fecha=hoy_local(), referencia=f"Pago {tx.proveedor} {tx.orden_compra} ({tx.codigo_autorizacion})"[:200],
         ref_banco=ref, conciliado=True,
     )
     db.add(pago)

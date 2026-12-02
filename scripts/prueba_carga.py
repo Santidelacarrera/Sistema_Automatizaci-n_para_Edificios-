@@ -25,8 +25,9 @@ async def main(a) -> int:
     letras = string.ascii_uppercase
     lat, estados = [], {}
     sem = asyncio.Semaphore(a.concurrencia)
+    limites = httpx.Limits(max_connections=max(100, a.concurrencia * 2), max_keepalive_connections=max(20, a.concurrencia))
     # Cada petición usa una patente distinta (sufijo numérico único) para esquivar el antirrebote de 3 s.
-    async with httpx.AsyncClient(base_url=a.api, headers={"X-Device-Key": a.clave_dispositivo}, timeout=15) as c:
+    async with httpx.AsyncClient(base_url=a.api, headers={"X-Device-Key": a.clave_dispositivo}, timeout=15, limits=limites) as c:
         async def una(i):
             if conocidas and random.random() < 0.5:
                 token = conocidas[i % len(conocidas)]

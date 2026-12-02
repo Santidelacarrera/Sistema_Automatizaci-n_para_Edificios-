@@ -170,6 +170,8 @@ def main():
         if wdt:
             wdt.feed()
         ahora_chk = time.ticks_ms()
+        if ultimo is not None and time.ticks_diff(ahora_chk, ultimo_ms) >= config.ANTIRREBOTE_MS:
+            ultimo = None
         if nic is not None and (ultimo_chequeo is None or time.ticks_diff(ahora_chk, ultimo_chequeo) >= 5000):
             ultimo_chequeo = ahora_chk
             if not nic.isconnected():

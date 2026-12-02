@@ -39,10 +39,11 @@ def panel(edificio_id: str, user: Staff, db: Session = Depends(get_db)):
     """Fachada: una entrada por unidad con deuda, residentes, vehículos y visitas activas."""
     ed = _ed(db, user, edificio_id)
     ahora = ahora_local()
+    hoy = ahora.date()
     deuda = dict(db.execute(select(Cargo.unidad_id, func.sum(Cargo.saldo)).where(
         Cargo.edificio_id == ed.id, Cargo.saldo > 0).group_by(Cargo.unidad_id)).all())
     vencida = dict(db.execute(select(Cargo.unidad_id, func.sum(Cargo.saldo)).where(
-        Cargo.edificio_id == ed.id, Cargo.saldo > 0, Cargo.vencimiento < hoy_local())
+        Cargo.edificio_id == ed.id, Cargo.saldo > 0, Cargo.vencimiento < hoy)
         .group_by(Cargo.unidad_id)).all())
     res, veh, vis = defaultdict(list), defaultdict(list), defaultdict(int)
     for r in db.scalars(select(Residente).where(Residente.edificio_id == ed.id, Residente.activo.is_(True))):

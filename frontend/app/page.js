@@ -299,7 +299,7 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
         {vista === "finanzas" && PUEDE_ADMIN(sess) && <Finanzas key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "comunidad" && <Comunidad key={edificioId} api={api} data={data} esAdmin={PUEDE_ADMIN(sess)} onChange={cargar} />}
         {vista === "admin" && PUEDE_ADMIN(sess) && <Administracion key={edificioId} api={api} data={data} />}
-        {vista === "operaciones" && !sess.demo && <Operaciones key={edificioId} api={api} esAdmin={PUEDE_ADMIN(sess)} />}
+        {vista === "operaciones" && !sess.demo && <Operaciones key={edificioId} api={api} esAdmin={PUEDE_ADMIN(sess)} unidades={data.unidades} onChange={cargar} />}
         {vista === "comercial" && ES_SUPERADMIN(sesionInicial) && <Comercial sess={sesionInicial} edificios={edificios} />}
         {vista === "edificios" && ES_SUPERADMIN(sesionInicial) && <Edificios lista={edificios} activo={edificioId} onAbrir={abrirEdificio} error={errEdificios}
           onCrear={async (body) => { await crearEdificio(sesionInicial, body); setEdificios(await listarEdificios(sesionInicial)); }}

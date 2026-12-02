@@ -256,7 +256,9 @@ def analizar_edificio(db: Session, edificio_id: str) -> dict:
     }
 
 
-def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_restringida: int | None = None) -> dict:
+def responder_consulta(
+    db: Session, edificio_id: str, pregunta: str, unidad_id_restringida: int | None = None, *, usar_llm: bool = True,
+) -> dict:
     """Responde preguntas operativas, financieras, normativas o genera borradores basados en los datos autorizados."""
     if unidad_id_restringida is not None:
         # Residente: sólo ve los datos de su propia unidad sin escanear el edificio completo.
@@ -305,7 +307,7 @@ def responder_consulta(db: Session, edificio_id: str, pregunta: str, unidad_id_r
     )
 
     modo = "determinista"
-    if settings.anthropic_api_key:
+    if usar_llm and settings.anthropic_api_key:
         contexto_acotado = {
             k: (v[:15] if isinstance(v, list) else v)
             for k, v in analisis.items()

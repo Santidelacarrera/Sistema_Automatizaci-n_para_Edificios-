@@ -51,6 +51,8 @@ def autenticar_token(token: str, db: Session) -> Principal:
     try:
         p = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"],
                        options={"require": ["exp", "sub"]})
+        if isinstance(p["sub"], bool):
+            raise ValueError("sub booleano")
         residente_id = int(p["sub"])
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token inválido")
@@ -65,7 +67,7 @@ def autenticar_token(token: str, db: Session) -> Principal:
     from .operations_models import SegundoFactor
     from .services.mfa import requerido
     factor = db.get(SegundoFactor, r.id)
-    if (requerido(r.rol) or (factor and factor.activo)) and not p.get("mfa"):
+    if (requerido(r.rol) or (factor and factor.activo)) and p.get("mfa") is not True:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Se requiere segundo factor")
     ed = db.get(Edificio, r.edificio_id)
     if r.rol != Rol.superadmin and (not ed or not ed.activo):

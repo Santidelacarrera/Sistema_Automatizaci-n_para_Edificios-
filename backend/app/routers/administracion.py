@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 import secrets
@@ -22,6 +22,7 @@ from ..schemas import (AjustesAccesoIn, PruebaAlcanceIn, ReglaIn, ReglaPatch, Re
 from ..security import Principal, hash_clave_dispositivo, require_roles, tenant_of, verify_password
 from ..services import administracion, privacidad
 from ..services.administracion import AdminError
+from ..services.cache import cache_invalidate
 from ..services.transactions import bloquear_edificio
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["administracion"])
@@ -95,6 +96,7 @@ def crear_residente(edificio_id: str, body: ResidenteIn, user: Admin, db: Sessio
         _responder_error(db, e)
     db.add(Evento(edificio_id=ed.id, tipo="residente.creado", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id}
 
 
@@ -114,6 +116,7 @@ def editar_residente(edificio_id: str, residente_id: int, body: ResidentePatch, 
         _responder_error(db, e)
     db.add(Evento(edificio_id=ed.id, tipo="residente.editado", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id}
 
 
@@ -281,6 +284,7 @@ def asignar_tag(edificio_id: str, body: TagIn, user: Admin, db: Session = Depend
 @router.patch("/tags/{tag_id}")
 def editar_tag(edificio_id: str, tag_id: int, body: TagPatch, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     t = db.get(Tag, tag_id)
     if not t or t.edificio_id != ed.id:
         raise HTTPException(404, "Tag no existe")
@@ -297,7 +301,8 @@ def editar_tag(edificio_id: str, tag_id: int, body: TagPatch, user: Admin, db: S
 @router.get("/espacios")
 def listar_espacios(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     ed = _ed(db, user, edificio_id)
-    return [{"id": e.id, "nombre": e.nombre, "accion": e.accion, "tarifa": float(e.tarifa), "aforo": e.aforo}
+    return [{"id": e.id, "nombre": e.nombre, "accion": e.accion, "tarifa": float(e.tarifa),
+             "garantia": float(e.garantia or 0), "aforo": e.aforo}
             for e in db.scalars(select(EspacioComun).where(EspacioComun.edificio_id == ed.id)
                                 .order_by(EspacioComun.nombre))]
 
@@ -319,6 +324,7 @@ def crear_regla(edificio_id: str, body: ReglaIn, user: Admin, db: Session = Depe
         _responder_error(db, e)
     db.add(Evento(edificio_id=ed.id, tipo="regla.creada", payload={"regla_id": r.id, "por": user.residente_id}))
     db.commit()
+    cache_invalidate(f"espacios:{ed.id}")
     return {"id": r.id}
 
 
@@ -335,6 +341,7 @@ def editar_regla(edificio_id: str, regla_id: int, body: ReglaPatch, user: Admin,
         _responder_error(db, e)
     db.add(Evento(edificio_id=ed.id, tipo="regla.editada", payload={"regla_id": r.id, "por": user.residente_id}))
     db.commit()
+    cache_invalidate(f"espacios:{ed.id}")
     return {"id": r.id, "activa": r.activa}
 
 
@@ -368,6 +375,7 @@ def datos_personales(edificio_id: str, residente_id: int, user: Admin, db: Sessi
 def anonimizar_residente(edificio_id: str, residente_id: int, user: Admin, db: Session = Depends(get_db)):
     """Derecho de supresión: borra los datos identificables. No se puede deshacer."""
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")
@@ -375,9 +383,17 @@ def anonimizar_residente(edificio_id: str, residente_id: int, user: Admin, db: S
         raise HTTPException(403, "Solo un superadministrador puede anonimizar esta cuenta")
     if r.id == user.residente_id:
         raise HTTPException(409, "No puede anonimizar su propia cuenta")
+    if r.rol == Rol.admin and r.activo:
+        otros = db.scalar(select(func.count(Residente.id)).where(
+            Residente.edificio_id == ed.id, Residente.rol == Rol.admin, Residente.activo.is_(True),
+            Residente.id != r.id,
+        ))
+        if not otros:
+            raise HTTPException(409, "Debe quedar al menos un administrador activo en el edificio")
     privacidad.anonimizar(db, r)
     db.add(Evento(edificio_id=ed.id, tipo="privacidad.anonimizacion", payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"ok": True}
 
 
@@ -393,6 +409,7 @@ def resetear_mfa_residente(
     from ..models import IntentoLogin
     from .auth import _bloqueado, _ip
     ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
     r = db.get(Residente, residente_id)
     if not r or r.edificio_id != ed.id:
         raise HTTPException(404, "Residente no existe")

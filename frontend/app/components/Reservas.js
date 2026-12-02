@@ -225,12 +225,12 @@ function ListaReservas({ reservas, api, onCambio }) {
                   {new Date(r.hasta) > new Date() && (
                     confirmar === r.id
                       ? <span className="confirma">¿Cancelar? <button type="button" className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button type="button" className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
-                      : <button type="button" className="mini" onClick={() => setConfirmar(r.id)} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
+                      : <button type="button" className="mini" onClick={() => { setConfirmar(r.id); setGarantiaId(null); setPenalId(null); }} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
                   )}
                   {api.operar && (
                     <>{" "}
-                      <button type="button" className="mini" onClick={() => { setGarantiaId(garantiaId === r.id ? null : r.id); setPenalId(null); }}>Garantía</button>{" "}
-                      <button type="button" className="mini" onClick={() => { setPenalId(penalId === r.id ? null : r.id); setGarantiaId(null); }}>Penalizar</button>
+                      <button type="button" className="mini" disabled={busy} aria-expanded={garantiaId === r.id} onClick={() => { setGarantiaId(garantiaId === r.id ? null : r.id); setPenalId(null); setConfirmar(null); }}>Garantía</button>{" "}
+                      <button type="button" className="mini" disabled={busy} aria-expanded={penalId === r.id} onClick={() => { setPenalId(penalId === r.id ? null : r.id); setGarantiaId(null); setConfirmar(null); }}>Penalizar</button>
                     </>
                   )}
                 </>
@@ -239,7 +239,7 @@ function ListaReservas({ reservas, api, onCambio }) {
         </table>
       )}
       {garantiaId && (
-        <div className="fila-form" style={{ marginTop: "0.5rem" }}>
+        <div className="fila-form" style={{ marginTop: "0.5rem" }} role="region" aria-label={`Gestión de garantía reserva ${garantiaId}`} onKeyDown={(e) => { if (e.key === "Escape") setGarantiaId(null); }}>
           <span>Garantía reserva #{garantiaId}:</span>
           <button type="button" className="mini" disabled={busy} onClick={() => resolverGarantia(garantiaId, "retenida")}>Retener</button>
           <button type="button" className="mini" disabled={busy} onClick={() => resolverGarantia(garantiaId, "devuelta")}>Devolver</button>
@@ -248,7 +248,7 @@ function ListaReservas({ reservas, api, onCambio }) {
         </div>
       )}
       {penalId && (
-        <form className="fila-form" style={{ marginTop: "0.5rem" }} onSubmit={penalizar}>
+        <form className="fila-form" style={{ marginTop: "0.5rem" }} onSubmit={penalizar} onKeyDown={(e) => { if (e.key === "Escape") setPenalId(null); }}>
           <label>Monto penalización (CLP)<input type="number" min="1" step="1" value={penalForm.monto} onChange={(e) => setPenalForm({ ...penalForm, monto: e.target.value })} required /></label>
           <label className="ancho">Motivo penalización<input value={penalForm.motivo} onChange={(e) => setPenalForm({ ...penalForm, motivo: e.target.value })} maxLength={180} required /></label>
           <button className="btn" disabled={busy}>Aplicar penalización</button>

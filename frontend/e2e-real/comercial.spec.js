@@ -100,3 +100,26 @@ test("organizaciones, onboarding atómico y cobros SaaS contra backend real", as
   await page.getByRole("button", { name: "Confirmar resolución" }).first().click();
   await expect(page.getByText(/pagado · TRANSF-SAAS-001/)).toBeVisible();
 });
+
+test("superadmin gestiona edificios (alta, suspensión, reactivación) y consulta errores SaaS", async ({ page }) => {
+  await entrar(page, "saas@e2e.cl");
+  await page.getByRole("button", { name: "Edificios", exact: true }).click();
+  await page.getByLabel("Identificador", { exact: true }).fill("edificio_e2e_c");
+  await page.getByLabel("Nombre del edificio", { exact: true }).fill("Edificio C E2E");
+  await page.getByLabel("Cupos de visitas", { exact: true }).fill("8");
+  await page.getByRole("button", { name: "Crear edificio", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Edificio creado");
+
+  const fila = page.getByRole("row", { name: /Edificio C E2E/ });
+  await expect(fila).toContainText("Activo");
+  await fila.getByRole("button", { name: "Suspender" }).click();
+  await page.getByRole("button", { name: "Confirmar suspensión" }).click();
+  await expect(fila).toContainText("Suspendido");
+  await fila.getByRole("button", { name: "Activar" }).click();
+  await expect(fila).toContainText("Activo");
+
+  await page.getByRole("button", { name: "Administración SaaS", exact: true }).click();
+  await page.getByRole("button", { name: "Errores", exact: true }).click();
+  await page.getByRole("button", { name: "Actualizar", exact: true }).click();
+  await expect(page.getByText(/Sin errores registrados\.|GET|POST/)).toBeVisible();
+});

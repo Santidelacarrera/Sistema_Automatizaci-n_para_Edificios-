@@ -250,10 +250,12 @@ def responder_pregunta(
 
     # Analítica operativa solo cuando la consulta toca finanzas/morosidad/incidencias y no es conserje ni solo público
     toks_set = set(exp["tokens_expandidos"])
-    es_financiera_u_operativa = bool(toks_set & {"morosidad", "deuda", "saldo", "caja", "incidencia", "presupuesto", "circular"})
+    es_financiera_u_operativa = bool(
+        toks_set & {"morosidad", "deuda", "saldo", "caja", "incidencia", "presupuesto", "circular", "fondo", "reserva", "mora", "proveedor", "egreso", "ingreso", "cuota"}
+    )
     analisis_datos = None
     if es_financiera_u_operativa and not solo_publico and user.rol != Rol.conserje:
-        analisis_datos = llm.responder_consulta(db, edificio_id, exp["pregunta_resuelta"], unidad_id_restringida)
+        analisis_datos = llm.responder_consulta(db, edificio_id, exp["pregunta_resuelta"], unidad_id_restringida, usar_llm=False)
 
     fuentes_out = [
         {

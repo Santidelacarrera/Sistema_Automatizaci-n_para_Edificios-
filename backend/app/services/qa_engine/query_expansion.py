@@ -12,8 +12,8 @@ STOPWORDS_ES = {
 }
 
 SINONIMOS_DOMINIO: dict[str, list[str]] = {
-    "morosidad": ["deuda", "atraso", "atrasado", "impago", "vencido", "pendiente", "plata", "cuota", "debe"],
-    "deuda": ["morosidad", "saldo", "cargo", "pendiente", "cobranza", "impago", "debe"],
+    "morosidad": ["deuda", "atraso", "atrasado", "impago", "vencido", "pendiente", "plata", "cuota", "debe", "debo"],
+    "deuda": ["morosidad", "saldo", "cargo", "pendiente", "cobranza", "impago", "debe", "debo"],
     "gasto": ["gastos", "comun", "comunes", "cuota", "mensualidad", "prorrateo", "cobro"],
     "multa": ["sancion", "penalizacion", "infraccion", "castigo", "penalidad"],
     "reserva": ["reservar", "agendar", "apartar", "horario", "disponibilidad", "espacio", "quincho", "salon", "piscina"],

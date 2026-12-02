@@ -259,7 +259,7 @@ function demoClient() {
   ];
   let ajustes = { modo_acceso: "sticker_o_patente", ventana_coincidencia_s: 10, antirrebote_s: 3, anti_passback: false, umbral_confianza_patente: 0.85 };
   let pruebas = [];
-  let espacios = [{ id: 1, nombre: "Quincho", accion: "reservar_quincho", tarifa: 10000, aforo: 20 }, { id: 2, nombre: "Sala multiuso", accion: "reservar_sala", tarifa: 0, aforo: 40 }];
+  let espacios = [{ id: 1, nombre: "Quincho", accion: "reservar_quincho", tarifa: 10000, garantia: 0, aforo: 20 }, { id: 2, nombre: "Sala multiuso", accion: "reservar_sala", tarifa: 0, garantia: 0, aforo: 40 }];
   let reglas = [{ id: 1, accion: "reservar_quincho", tipo: "horario", params: { desde: "10:00", hasta: "22:00" }, activa: true }];
   const nid = (lista) => Math.max(0, ...lista.map((x) => x.id)) + 1;
   const fallo = (msg, status = 422) => { throw new ApiError(status, msg); };
@@ -418,8 +418,9 @@ function demoClient() {
     editarEspacio: async (id, b) => {
       const e = espacios.find((x) => x.id === id); if (!e) fallo("Espacio no existe", 404);
       if (b.tarifa !== undefined && b.tarifa !== null) e.tarifa = b.tarifa;
+      if (b.garantia !== undefined && b.garantia !== null) e.garantia = b.garantia;
       if (b.aforo !== undefined && b.aforo !== null) e.aforo = b.aforo;
-      return { id, tarifa: e.tarifa, aforo: e.aforo };
+      return { id, tarifa: e.tarifa, garantia: e.garantia ?? 0, aforo: e.aforo };
     },
     cupos: async () => ({ total: data.edificio.cupos_visitas, ocupados: data.edificio.cupos_ocupados, libres: data.edificio.cupos_visitas - data.edificio.cupos_ocupados }),
     resumenFinanzas: async () => { const c = cob(); const mor = c.morosos.filter((x) => x.dias_atraso > 0).length; return { unidades: data.unidades.length, unidades_morosas: mor, morosidad_pct: Math.round(mor / data.unidades.length * 1000) / 10, deuda_total: c.total, deuda_vencida: c.morosos.reduce((s, x) => s + x.vencido, 0), avisos_pago_pendientes: avisos.filter((a) => a.estado === "pendiente").length }; },

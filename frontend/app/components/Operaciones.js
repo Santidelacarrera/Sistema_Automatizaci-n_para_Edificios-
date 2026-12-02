@@ -10,12 +10,13 @@ const CAMINOS = { resumen: "/dashboard", incidencias: "/incidencias", proveedore
 const RESUMEN_ETQ = { unidades: "Unidades", residentes: "Residentes activos", ocupacion_pct: "Ocupación (%)", ingresos_mes: "Ingresos del mes", deuda: "Deuda total", saldo_favor: "Anticipos disponibles", deuda_vencida: "Deuda vencida", incidencias_abiertas: "Incidencias abiertas", incidencias_criticas: "Incidencias críticas", ordenes_pendientes: "Órdenes por aprobar", encomiendas_pendientes: "Paquetes por retirar" };
 const datosForm = (e) => Object.fromEntries(new FormData(e.currentTarget));
 
-export default function Operaciones({ api, esAdmin }) {
+export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
   const [tab, setTab] = useState(esAdmin ? "resumen" : "incidencias");
   const [datos, setDatos] = useState(null);
   const [detalle, setDetalle] = useState(null);
   const [personas, setPersonas] = useState([]);
   const [proveedores, setProveedores] = useState([]);
+  const [provKpis, setProvKpis] = useState([]);
   const [planes, setPlanes] = useState([]);
   const [pagos, setPagos] = useState([]);
   const [msg, setMsg] = useState(null);
@@ -23,6 +24,9 @@ export default function Operaciones({ api, esAdmin }) {
   const [fuentes, setFuentes] = useState([]);
   const [respuesta, setRespuesta] = useState(null);
   const [reversa, setReversa] = useState(null);
+  const [conciliarPago, setConciliarPago] = useState(null);
+  const [conciliarUnidad, setConciliarUnidad] = useState("");
+  const [unidadesEst, setUnidadesEst] = useState(unidades);
   const [contabExtra, setContabExtra] = useState({ movimientos: [], presupuestos: [], convenios: [], unidades: [] });
   const [filtroEstadoContab, setFiltroEstadoContab] = useState("todos");
   const [compromisos, setCompromisos] = useState([]);
@@ -33,6 +37,7 @@ export default function Operaciones({ api, esAdmin }) {
   const secuencia = useRef(0);
   const detalleSeq = useRef(0);
   const request = (m, p, b) => apiRef.current.operar(m, p, b);
+  useEffect(() => { if (unidades.length) setUnidadesEst(unidades); }, [unidades]);
   const cargar = async (seccion = tab) => {
     const ticket = ++secuencia.current;
     try {
@@ -48,14 +53,18 @@ export default function Operaciones({ api, esAdmin }) {
         ]);
         if (ticket === secuencia.current) {
           setContabExtra({ movimientos: movs || [], presupuestos: pres || [], convenios: convs || [], unidades: est?.unidades || [] });
+          if (est?.unidades?.length) setUnidadesEst(est.unidades);
         }
       } else if (seccion === "personal" && esAdmin) {
         const regs = await request("GET", "/registros-comunidad");
         if (ticket === secuencia.current) setRegistrosComunidad(regs || []);
+      } else if (seccion === "proveedores" && esAdmin) {
+        const kpis = await request("GET", "/proveedores/kpis");
+        if (ticket === secuencia.current) setProvKpis(kpis || []);
       }
     } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: mensajeError(e) }); }
   };
-  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setRespuesta(null); setMsg(null); cargar(tab); return () => { secuencia.current++; detalleSeq.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setDatos(null); setDetalle(null); setCompromisos([]); setRespuesta(null); setReversa(null); setConciliarPago(null); setMsg(null); cargar(tab); return () => { secuencia.current++; detalleSeq.current++; }; }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!esAdmin) return;
     Promise.all([request("GET", "/residentes"), request("GET", "/proveedores"), request("GET", "/mantenimientos")])
@@ -109,7 +118,7 @@ export default function Operaciones({ api, esAdmin }) {
     <Estado msg={msg} />
     {!datos && !msg && <p role="status">Cargando…</p>}
     {!datos && msg && !msg.ok && <p><button type="button" className="btn sec" disabled={busy} onClick={() => { setMsg(null); cargar(tab); }}>Reintentar</button></p>}
-    {tab === "dispositivos" && esAdmin && <Dispositivos api={api} lista={datos} recargar={() => cargar()} />}
+    {tab === "dispositivos" && esAdmin && datos && <Dispositivos api={api} lista={datos} recargar={() => cargar()} />}
 
     {tab === "suscripcion" && esAdmin && datos && <section className="gestion-card"><h3>Contrato de la comunidad</h3>
       {datos.contrato ? <p>{datos.plan.nombre} · {datos.contrato.estado} · Vigencia: {datos.contrato.vigente_hasta} · {clp(datos.plan.precio_mensual)} / mes</p> : <p>Su comunidad todavía no tiene un contrato comercial asignado.</p>}
@@ -131,7 +140,7 @@ export default function Operaciones({ api, esAdmin }) {
 
     {tab === "resumen" && esAdmin && datos && <>
       <div className="gestion-indicadores">{Object.entries(datos).filter(([k]) => RESUMEN_ETQ[k]).map(([k, v]) => <article key={k}><span>{RESUMEN_ETQ[k]}</span><strong>{["ingresos_mes", "deuda", "saldo_favor", "deuda_vencida"].includes(k) ? clp(v) : v}</strong></article>)}</div>
-      <section className="gestion-card"><h3>Registrar unidad</h3><form className="fila-form" onSubmit={enviar("/unidades", (d) => ({ ...d, coeficiente: Number(d.coeficiente), estacionamientos: Number(d.estacionamientos) }))}>
+      <section className="gestion-card"><h3>Registrar unidad</h3><form className="fila-form" onSubmit={enviar("/unidades", (d) => ({ ...d, coeficiente: Number(d.coeficiente), estacionamientos: Number(d.estacionamientos) }), () => onChange?.())}>
         <label>Número de unidad<input name="numero" required maxLength={20} /></label>
         <label>Coeficiente (0 a 1)<input name="coeficiente" type="number" step="0.000001" min="0.000001" max="1" required /></label>
         <label>Código de cobro<input name="codigo_cobro" maxLength={30} required /></label>
@@ -139,16 +148,42 @@ export default function Operaciones({ api, esAdmin }) {
         <button className="btn" disabled={busy}>Registrar unidad</button>
       </form></section>
       <section className="gestion-card"><h3>Pagos y movimientos</h3>
-        <button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => { setPagos(await request("GET", "/pagos")); }, "Pagos actualizados.")}>Consultar pagos</button>{" "}
+        <button type="button" className="btn sec" disabled={busy} onClick={() => accion(async () => {
+          const [listaPagos, est] = await Promise.all([
+            request("GET", "/pagos"),
+            unidadesEst.length ? Promise.resolve(null) : request("GET", "/estructura"),
+          ]);
+          setPagos(listaPagos);
+          if (est?.unidades?.length) setUnidadesEst(est.unidades);
+        }, "Pagos actualizados.")}>Consultar pagos</button>{" "}
         <button type="button" className="btn sec" disabled={busy} onClick={() => accion(() => api.descargar("/finanzas/exportar.csv", "movimientos.csv"), "Archivo descargado.")}>Exportar movimientos CSV</button>
-        {pagos.length > 0 && <ul className="items">{pagos.map((p) => <li key={p.id}>{clp(p.monto)} · {p.fecha} · {p.referencia || p.ref_banco} · {p.revertido ? "Revertido" : "Registrado"}
+        {pagos.length > 0 && <ul className="items">{pagos.map((p) => <li key={p.id}>{clp(p.monto)} · {p.fecha} · {p.referencia || p.ref_banco} · {p.revertido ? "Revertido" : p.conciliado ? "Registrado" : "Sin conciliar"}
           <button type="button" className="mini" disabled={busy} onClick={() => accion(() => api.descargar(`/pagos/${p.id}/comprobante.pdf`, `comprobante-${p.id}.pdf`), "Comprobante descargado.")}>Comprobante PDF</button>
-          {!p.revertido && p.conciliado && <button type="button" className="mini" onClick={() => setReversa(p)}>Revertir pago {p.id}</button>}</li>)}</ul>}
+          {!p.revertido && !p.conciliado && p.unidad_id == null && <button type="button" className="mini" disabled={busy} onClick={() => { setConciliarPago(p); setConciliarUnidad(""); setReversa(null); }}>Conciliar manualmente</button>}
+          {!p.revertido && p.conciliado && <button type="button" className="mini" onClick={() => { setReversa(p); setConciliarPago(null); }}>Revertir pago {p.id}</button>}</li>)}</ul>}
+        {conciliarPago && <form className="confirmar" onKeyDown={(e) => { if (e.key === "Escape") setConciliarPago(null); }} onSubmit={async (e) => {
+          e.preventDefault();
+          if (!conciliarUnidad) return;
+          const r = await accion(async () => {
+            const res = await request("POST", `/pagos/${conciliarPago.id}/conciliar`, { unidad_id: Number(conciliarUnidad) });
+            setPagos(await request("GET", "/pagos"));
+            await onChange?.();
+            return res;
+          }, "Pago conciliado manualmente.");
+          if (r) { setConciliarPago(null); setConciliarUnidad(""); }
+        }}><p>Asignar abono de {clp(conciliarPago.monto)} ({conciliarPago.referencia || conciliarPago.ref_banco}) a un departamento:</p>
+          <label>Departamento destino<select value={conciliarUnidad} onChange={(e) => setConciliarUnidad(e.target.value)} required>
+            <option value="">Elegir unidad</option>
+            {unidadesEst.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
+          </select></label>
+          <button className="btn" disabled={busy || !conciliarUnidad}>Confirmar conciliación</button>
+          <button type="button" className="btn sec" onClick={() => setConciliarPago(null)}>Cancelar</button></form>}
         {reversa && <form className="confirmar" onKeyDown={(e) => { if (e.key === "Escape") setReversa(null); }} onSubmit={async (e) => {
           e.preventDefault(); const d = datosForm(e);
           const r = await accion(async () => {
             const res = await request("POST", `/pagos/${reversa.id}/revertir`, d);
             setPagos(await request("GET", "/pagos"));
+            await onChange?.();
             return res;
           });
           if (r) setReversa(null);
@@ -220,7 +255,13 @@ export default function Operaciones({ api, esAdmin }) {
         <label>Fin de contrato<input type="date" name="contrato_hasta" /></label><button className="btn" disabled={busy}>Registrar proveedor</button>
       </form></section>
       {datos?.length === 0 ? <p className="vacio">No hay proveedores registrados.</p> :
-        <ul className="items">{datos?.map((p) => <li key={p.id}><b>{p.nombre}</b> · {p.rut} · {p.servicio}<p>{p.contacto}{p.contrato_hasta && ` · Contrato hasta ${p.contrato_hasta}`}</p></li>)}</ul>}
+        <ul className="items">{datos?.map((p) => {
+          const kpi = provKpis.find((k) => k.proveedor_id === p.id);
+          return <li key={p.id}><b>{p.nombre}</b> · {p.rut} · {p.servicio}
+            <p>{p.contacto}{p.contrato_hasta && ` · Contrato hasta ${p.contrato_hasta}`}</p>
+            {kpi && <small>{kpi.ordenes_terminadas}/{kpi.ordenes_totales} órdenes terminadas · Gasto acumulado: {clp(kpi.gasto_acumulado)}{kpi.evaluacion_promedio != null ? ` · Eval: ${kpi.evaluacion_promedio}/5` : ""}</small>}
+          </li>;
+        })}</ul>}
       <section className="gestion-card"><h3>Mantenimiento preventivo</h3><form className="gestion-form" onSubmit={enviar("/mantenimientos", (d) => ({ ...d, responsable_id: Number(d.responsable_id), intervalo_dias: Number(d.intervalo_dias) }), async () => setPlanes(await request("GET", "/mantenimientos")))}>
         <label>Tarea de mantenimiento<input name="titulo" minLength={3} maxLength={160} required /></label>
         <label>Responsable del mantenimiento<select name="responsable_id" required><option value="">Elegir</option>{opcionesPersonal}</select></label>
@@ -307,7 +348,8 @@ export default function Operaciones({ api, esAdmin }) {
       {datos?.length === 0 && <p className="vacio">No hay encuestas publicadas.</p>}
       <ul className="items">{datos?.map((enc) => (
         <li key={enc.id}>
-          <b>{enc.titulo}</b> · {enc.total_respuestas} respuesta(s) · Satisfacción: <strong>{enc.indice_satisfaccion} / 5</strong>
+          <b>{enc.titulo}</b> · {enc.total_respuestas} respuesta(s) · Satisfacción: <strong>{enc.indice_satisfaccion} / 5</strong> · <span className="etq">{enc.activa ? "Abierta" : "Cerrada"}</span>
+          {esAdmin && <>{" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/encuestas/${enc.id}`, { activa: !enc.activa }), enc.activa ? "Encuesta cerrada." : "Encuesta reabierta.")}>{enc.activa ? "Cerrar encuesta" : "Reabrir encuesta"}</button></>}
           <p>{enc.pregunta}</p>
           {enc.activa && <form className="fila-form" onSubmit={enviar(`/encuestas/${enc.id}/responder`, (d) => ({ ...d, puntaje: Number(d.puntaje) }))}>
             <label>Puntaje (1 a 5)
@@ -423,7 +465,13 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="btn" disabled={busy}>Registrar convenio</button>
         </form>
         {contabExtra.convenios.length === 0 ? <p className="vacio">No hay convenios de pago registrados.</p> : <ul className="items">
-          {contabExtra.convenios.map((c) => <li key={c.id}>Unidad #{c.unidad_id} · {clp(c.monto_total)} · {c.cuotas_pagadas}/{c.cuotas} cuota(s) · <span className="etq">{c.estado}</span></li>)}
+          {contabExtra.convenios.map((c) => <li key={c.id}>Unidad #{c.unidad_id} · {clp(c.monto_total)} · {c.cuotas_pagadas}/{c.cuotas} cuota(s) · <span className="etq">{c.estado}</span>
+            {c.estado === "activo" && <>
+              {c.cuotas_pagadas < c.cuotas && <>{" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/convenios-pago/${c.id}`, { registrar_cuota: true }), "Cuota registrada en el convenio.")}>Registrar cuota</button></>}
+              {" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/convenios-pago/${c.id}`, { estado: "incumplido" }), "Convenio marcado como incumplido.")}>Marcar incumplido</button>
+              {" "}<button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/convenios-pago/${c.id}`, { estado: "anulado" }), "Convenio anulado.")}>Anular convenio</button>
+            </>}
+          </li>)}
         </ul>}
       </section>
     </>}
@@ -438,7 +486,9 @@ export default function Operaciones({ api, esAdmin }) {
           <button className="btn" disabled={busy}>Registrar trabajador</button>
         </form>
         {datos.length === 0 ? <p className="vacio">No hay trabajadores de planta registrados.</p> :
-          <ul className="items">{datos.map((t) => <li key={t.id}><b>{t.nombre}</b> · {t.rut} · {t.cargo} · Turno: {t.turno}</li>)}</ul>}
+          <ul className="items">{datos.map((t) => <li key={t.id}><b>{t.nombre}</b> · {t.rut} · {t.cargo} · Turno: {t.turno} · <span className="etq">{t.activo ? "Activo" : "Inactivo"}</span>{" "}
+            <button type="button" className="mini" disabled={busy} onClick={() => accion(() => request("PATCH", `/personal/${t.id}`, { activo: !t.activo }), t.activo ? "Trabajador desactivado." : "Trabajador reactivado.")}>{t.activo ? "Desactivar" : "Reactivar"}</button>
+          </li>)}</ul>}
       </section>
       <section className="gestion-card"><h3>Registros de comunidad (copropietarios, comité, bienes comunes)</h3>
         <form className="gestion-form" onSubmit={enviar("/registros-comunidad")}>

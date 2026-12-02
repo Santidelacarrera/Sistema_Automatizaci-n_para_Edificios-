@@ -501,7 +501,7 @@ Distribución: BLOQUEADA POR SERVICIO EXTERNO O HARDWARE: 5; COMPLETADA Y PROBAD
 | 21.01 | Diseño profesional. | COMPLETADA Y PROBADA | Interfaz Next.js profesional validada en build standalone y Docker panel. | Ninguno. |
 | 21.02 | Interfaz limpia. | COMPLETADA Y PROBADA | Interfaz limpia validada en suites Playwright demo y real (`frontend/e2e/*.spec.js`, `frontend/e2e-real/*.spec.js`). | Ninguno. |
 | 21.03 | Navegación sencilla. | COMPLETADA Y PROBADA | `frontend/app`, `globals.css`; Suites E2E demo y real (`frontend/e2e/*.spec.js` y `frontend/e2e-real/*.spec.js`), incluyendo móvil y axe-core WCAG 2.1 AA; no auditoría UX profesional. | Sin pendientes en el criterio de software descrito; no implica certificación externa. |
-| 21.04 | Sidebar adaptable. | COMPLETADA Y PROBADA | Sidebar colapsable y adaptable (.cuerpo-layout, .sidebar) en page.js y globals.css; build y 36 pruebas Playwright/axe-core OK. | Ninguno. |
+| 21.04 | Sidebar adaptable. | COMPLETADA Y PROBADA | Sidebar colapsable y adaptable (.cuerpo-layout, .sidebar) en page.js y globals.css; build y suites Playwright/axe-core (`frontend/e2e`, `frontend/e2e-real`) OK. | Ninguno. |
 | 21.05 | Dashboard moderno. | COMPLETADA Y PROBADA | Dashboard moderno con indicadores en tiempo real y analítica IA. | Ninguno. |
 | 21.06 | Tablas con filtros. | COMPLETADA Y PROBADA | Filtro de tabla en Cobranza.js (.tabla-filtro) + búsqueda global en page.js; Next.js build y E2E Playwright/axe-core OK. | Ninguno. |
 | 21.07 | Búsqueda global. | COMPLETADA Y PROBADA | Endpoint GET /edificios/{id}/buscar con aislamiento por rol/unidad e input global en cabecera (page.js); test_18_funcionalidades.py y build OK. | Ninguno. |

@@ -103,3 +103,26 @@ test("ajustes: generar clave nueva pide confirmación y la muestra una vez", asy
   await page.getByRole("button", { name: "Ya la guardé" }).click();
   await expect(page.locator(".clave-visible")).toHaveCount(0);
 });
+
+test("ficha: vincula y desvincula sticker, da de baja vehículo y registra uno nuevo", async ({ page }) => {
+  await entrarDemo(page);
+  await abrirDepto(page, "103");
+  const drawer = page.getByRole("complementary", { name: "Departamento 103" });
+
+  await drawer.getByLabel("Asociar sticker").first().selectOption({ label: "…00000003" });
+  await drawer.getByRole("button", { name: "Asociar", exact: true }).first().click();
+  await expect(page.getByRole("status")).toContainText("Sticker asociado a");
+
+  await drawer.getByRole("button", { name: "Quitar sticker" }).first().click();
+  await expect(page.getByRole("status")).toContainText("Sticker quitado del vehículo");
+
+  await drawer.getByRole("button", { name: "Dar de baja" }).first().click();
+  await expect(page.getByRole("status")).toContainText("Vehículo dado de baja");
+
+  await drawer.getByLabel("Patente", { exact: true }).fill("HHJJ45");
+  await drawer.getByLabel("Vehículo", { exact: true }).fill("Toyota Corolla");
+  await drawer.getByRole("button", { name: "Registrar vehículo" }).click();
+  await expect(page.getByRole("status")).toContainText("Vehículo registrado");
+  await expect(drawer.getByLabel("Patente HHJJ45")).toBeVisible();
+});
+

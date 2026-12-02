@@ -14,6 +14,7 @@ class Lectura:
     confianza: float      # 0.0 a 1.0
     camara: str = ""
     fecha: datetime | None = None
+    direccion: str | None = None
 
 
 def normalizar_patente(texto: str) -> str:
@@ -39,4 +40,6 @@ def validar(lectura: Lectura) -> Lectura:
         raise LecturaInvalida(f"Patente inválida: '{lectura.patente}'")
     if not 0.0 <= lectura.confianza <= 1.0:
         raise LecturaInvalida("La confianza debe estar entre 0 y 1")
+    if lectura.direccion is not None and lectura.direccion not in ("entrada", "salida"):
+        raise LecturaInvalida("'direccion' debe ser 'entrada' o 'salida'")
     return lectura

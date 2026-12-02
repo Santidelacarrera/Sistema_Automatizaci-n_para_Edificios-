@@ -35,7 +35,7 @@ export default function Comercial({ sess, edificios }) {
   return <section className="gestion-comunidad" aria-label="Administración SaaS">
     <header className="vista-cab"><h2>Administración SaaS</h2><p>Clientes, contratos y atención de las comunidades.</p></header>
     <nav className="gestion-tabs" aria-label="Gestión comercial">{[["contratos", "Clientes y planes"], ["suscripciones", "Suscripciones"], ["cobros", "Cobros SaaS"], ["onboarding", "Onboarding"], ["organizaciones", "Organizaciones"], ["errores", "Errores"], ["soporte", "Soporte"]].map(([id, n]) =>
-      <button key={id} type="button" className={`tab ${tab === id ? "on" : ""}`} aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); setMsg(null); }}>{n}</button>)}</nav>
+      <button key={id} type="button" className={`tab ${tab === id ? "on" : ""}`} aria-current={tab === id ? "page" : undefined} onClick={() => { setTab(id); setMsg(null); setTicket(null); }}>{n}</button>)}</nav>
     <Estado msg={msg} />
     {!datos && !msg && <p role="status">Cargando gestión comercial…</p>}
     {!datos && msg && <p><button type="button" className="btn sec" disabled={busy} onClick={() => ver(cargar)}>Reintentar</button></p>}
@@ -76,7 +76,7 @@ export default function Comercial({ sess, edificios }) {
       {tab === "cobros" && <>
         <p>Registro interno de cuotas SaaS. Los cobros no se ejecutan automáticamente y estos registros no son documentos tributarios.</p>
         <section className="gestion-card"><h3>Emitir cuota mensual</h3><form className="gestion-form" onSubmit={form(({ edificio_id, ...d }) => req("POST", `/saas/suscripciones/${encodeURIComponent(edificio_id)}/cobros`, d))}>
-          <label>Edificio a cobrar<select name="edificio_id" required><option value="">Seleccione</option>{datos.suscripciones.filter((s) => s.vigente && s.contrato.estado === "activa").map((s) => <option key={s.edificio_id}>{s.edificio_id}</option>)}</select></label>
+          <label>Edificio a cobrar<select name="edificio_id" required><option value="">Seleccione</option>{datos.suscripciones.filter((s) => s.vigente && s.contrato?.estado === "activa").map((s) => <option key={s.edificio_id}>{s.edificio_id}</option>)}</select></label>
           <label>Período del cobro<input name="periodo" type="month" required /></label><label>Vencimiento del cobro<input name="vencimiento" type="date" required /></label>
           <button className="btn" disabled={busy}>Emitir cuota interna</button></form></section>
         <ul className="items">{datos.cobros.map((c) => <li key={c.id}><b>{c.edificio_id} · {c.periodo} · {clp(c.monto)}</b> · {c.estado} · {c.referencia}

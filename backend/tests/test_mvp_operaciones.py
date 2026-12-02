@@ -3,16 +3,18 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
+import pytest
 from conftest import login
 
 from app.config import hoy_local, settings
-from app.models import Pago, Residente, Rol
+from app.models import Comunicado, EspacioComun, Evento, Pago, ReservaEspacio, Residente, Rol, Unidad
 from app.operations_models import MovimientoContable, Notificacion, Proveedor, TransaccionPasarela
 from app.security import hash_password
 from app.services import automation, llm, notifications, payment_gateways, reconciliation, whatsapp
+from app.services.cache import cache_get, cache_set
 from app.services.resultado import NO_CONFIGURADO
 
 BASE_A = "/edificios/edificio_a"
@@ -258,3 +260,193 @@ def test_servicios_llm_qa_automatizacion_whatsapp_y_notificaciones(client, seed,
     )
     resp_qa = ok(client.post(f"{BASE_A}/ia/preguntar", headers=ana, json={"pregunta": "¿A qué hora abre la piscina?"}))
     assert "09:00 a 21:00" in resp_qa["respuesta"]
+
+
+def test_cartola_punto_y_coma_y_validaciones_csv():
+    csv_py = (
+        " fecha ; descripcion ; monto ; id\n"
+        "2026-10-08;Pago gastos comunes CC-A-101;$120.500;tx-semicolon-1\n"
+        "09-10-2026;;15.000;\n"
+    ).encode("utf-8")
+    movs = reconciliation.leer_cartola(csv_py)
+    assert len(movs) == 2
+    assert movs[0]["monto"] == 120500.0 and movs[0]["id"] == "tx-semicolon-1"
+    assert movs[1]["descripcion"] == "" and movs[1]["monto"] == 15000.0
+
+    with pytest.raises(ValueError, match="Monto inválido en fila 2"):
+        reconciliation.leer_cartola("fecha,descripcion,monto\n2026-10-08,Sin monto,\n")
+
+
+def test_pasarela_anti_secuestro_orden_y_webhook_no_pago(client, seed, db, monkeypatch):
+    ana = login(client, "edificio_a", "ana@x.cl")
+    beto = login(client, "edificio_a", "beto@x.cl")
+    u101 = seed["edificio_a", "101"].id
+    u102 = seed["edificio_a", "102"].id
+
+    ok(client.post(f"{BASE_A}/gastos-comunes/generar", headers=ana, json={
+        "periodo": "2026-12",
+        "vencimiento": (hoy_local() + timedelta(days=10)).isoformat(),
+        "gastos": [{"concepto": "Gasto Dic", "monto": 100000, "tipo": "ordinario"}],
+    }))
+
+    monkeypatch.setattr(settings, "mercadopago_access_token", "mp-token")
+    monkeypatch.setattr(settings, "transbank_commerce_code", "597055555532")
+    monkeypatch.setattr(settings, "transbank_api_key", "tbk-key")
+    monkeypatch.setattr(settings, "khipu_api_key", "kh-key")
+    monkeypatch.setattr(settings, "payment_webhook_secret", "wh-sec-2")
+    monkeypatch.setattr("app.routers.webhooks.settings", settings)
+
+    real_client = httpx.Client
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/checkout/preferences":
+            return httpx.Response(200, json={"id": "pref_hijack_1", "init_point": "https://mp.cl/p/1"})
+        if request.url.path == "/v1/payments/777777":
+            return httpx.Response(200, json={
+                "id": 777777, "status": "approved", "transaction_amount": 30000, "external_reference": "OTRA-ORDEN-101",
+            })
+        if request.url.path.endswith("/webpay/v1.2/transactions"):
+            return httpx.Response(200, json={"token": "tbk_hijack_1", "url": "https://webpay3gint.transbank.cl/pay"})
+        if request.url.path.endswith("/webpay/v1.2/transactions/tbk_hijack_1"):
+            return httpx.Response(200, json={
+                "status": "AUTHORIZED", "response_code": 0, "amount": 30000, "buy_order": "OTRA-BUY-ORDER",
+            })
+        if request.url.path == "/v3/payments":
+            return httpx.Response(200, json={"payment_id": "kh_hijack_1", "payment_url": "https://khipu.com/p/1"})
+        if request.url.path == "/v3/payments/kh_hijack_1":
+            return httpx.Response(200, json={
+                "status": "done", "amount": 30000, "transaction_id": "OTRA-TX-KHIPU",
+            })
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        "app.services.payment_gateways.httpx.Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(_handler), **kw),
+    )
+
+    tx_mp = ok(client.post(f"{BASE_A}/pagos/pasarela/iniciar", headers=beto, json={
+        "unidad_id": u102, "proveedor": "mercadopago", "monto": 30000, "idempotencia": "hj-mp-1",
+    }), 201)
+    assert client.post(f"{BASE_A}/pagos/pasarela/iniciar", headers=beto, json={
+        "unidad_id": u101, "proveedor": "sandbox", "monto": 10000, "idempotencia": "hj-otra-unidad",
+    }).status_code == 403
+    assert client.post(f"{BASE_A}/pagos/pasarela/confirmar-token", headers=beto, json={
+        "orden_compra": tx_mp["orden_compra"], "payment_id": "777777",
+    }).status_code == 409
+
+    tx_tbk = ok(client.post(f"{BASE_A}/pagos/pasarela/iniciar", headers=ana, json={
+        "unidad_id": u101, "proveedor": "transbank", "monto": 30000, "idempotencia": "hj-tbk-1",
+    }), 201)
+    assert client.post(f"{BASE_A}/pagos/pasarela/{tx_tbk['id']}/confirmar", headers=ana, json={}).status_code == 409
+
+    tx_kh = ok(client.post(f"{BASE_A}/pagos/pasarela/iniciar", headers=ana, json={
+        "unidad_id": u102, "proveedor": "khipu", "monto": 30000, "idempotencia": "hj-kh-1",
+    }), 201)
+    assert client.post(f"{BASE_A}/pagos/pasarela/{tx_kh['id']}/confirmar", headers=ana, json={}).status_code == 409
+
+    # Webhook merchant_order de Mercado Pago debe ignorarse limpiamente con 200 (no 404 con reintentos infinitos)
+    wh_body = json.dumps({"type": "merchant_order", "data": {"id": "123456"}}).encode()
+    sig = hmac.new(b"wh-sec-2", wh_body, hashlib.sha256).hexdigest()
+    res_wh = ok(client.post("/webhooks/pagos/mercadopago", content=wh_body, headers={"x-signature": sig}))
+    assert res_wh["ignorado"] is True and res_wh["tipo"] == "merchant_order"
+
+
+def test_integridad_contable_convenios_reservas_comunicados_y_validaciones(client, seed, db):
+    ana = login(client, "edificio_a", "ana@x.cl")
+    beto = login(client, "edificio_a", "beto@x.cl")
+    u102 = seed["edificio_a", "102"].id
+
+    # 1. MovimientoContable asociado a un Pago no puede anularse manualmente (debe revertirse el pago)
+    tx = ok(client.post(f"{BASE_A}/pagos/pasarela/iniciar", headers=beto, json={
+        "proveedor": "sandbox", "monto": 10000, "idempotencia": "mov-pago-lock",
+    }), 201)
+    conf = ok(client.post(f"{BASE_A}/pagos/pasarela/{tx['id']}/confirmar", headers=beto, json={"resultado_sandbox": "autorizada"}))
+    mov = db.query(MovimientoContable).filter(MovimientoContable.pago_id == conf["pago_id"]).one()
+    assert client.patch(f"{BASE_A}/contabilidad/movimientos/{mov.id}", headers=ana, json={"estado": "anulado"}).status_code == 409
+
+    # 2. Convenio cumplido no vuelve a 'activo'; registrar_cuota no bool -> 422
+    conv = ok(client.post(f"{BASE_A}/convenios-pago", headers=ana, json={
+        "unidad_id": u102, "monto_total": 10000, "cuotas": 1,
+    }), 201)
+    assert client.patch(f"{BASE_A}/convenios-pago/{conv['id']}", headers=ana, json={"registrar_cuota": "si"}).status_code == 422
+    ok(client.patch(f"{BASE_A}/convenios-pago/{conv['id']}", headers=ana, json={"registrar_cuota": True}))
+    assert client.patch(f"{BASE_A}/convenios-pago/{conv['id']}", headers=ana, json={"estado": "activo"}).status_code == 409
+
+    # 3. Comunicado por torre registra autor_id y notifica vía outbox; resolver_reserva invalida caché de dashboard
+    u = db.get(Unidad, u102)
+    u.torre = "Torre Sur"
+    esp = EspacioComun(edificio_id="edificio_a", nombre="Quincho Sur", accion="quincho", tarifa=12000, garantia=20000, aforo=15)
+    db.add(esp)
+    db.commit()
+    res_com = ok(client.post(f"{BASE_A}/comunicados-torre", headers=ana, json={
+        "torre": "Torre Sur", "titulo": "Corte agua", "cuerpo": "Mantención mañana.",
+    }), 201)
+    com_db = db.get(Comunicado, res_com["id"])
+    assert com_db.autor_id is not None
+    assert db.query(Notificacion).filter(Notificacion.clave == f"torre:Torre Sur:{com_db.id}").count() >= 1
+
+    res_obj = ReservaEspacio(
+        edificio_id="edificio_a", espacio_id=esp.id, unidad_id=u102,
+        desde=datetime.now() + timedelta(days=2), hasta=datetime.now() + timedelta(days=2, hours=2),
+        estado="pendiente",
+    )
+    db.add(res_obj)
+    db.commit()
+    cache_set("dash:edificio_a", {"deuda": 999}, ttl_s=60)
+    ok(client.post(f"{BASE_A}/reservas-espacio/{res_obj.id}/resolver", headers=ana, json={"decision": "rechazada"}))
+    assert cache_get("dash:edificio_a") is None
+
+    # 4. Cotización rechaza proveedor inactivo o incidencia cerrada; compromiso rechaza residente inactivo
+    p_inact = Proveedor(edificio_id="edificio_a", nombre="Inactivo", rut="88111222-3", servicio="aseo", activo=False)
+    r_inact = Residente(
+        edificio_id="edificio_a", unidad_id=u102, nombre="Inactivo", rut="19.111.222-3",
+        email="inact@x.cl", rol=Rol.residente, activo=False, password_hash=hash_password("secreto123"),
+    )
+    db.add_all([p_inact, r_inact])
+    db.commit()
+    inc = ok(client.post(f"{BASE_A}/incidencias", headers=ana, json={"titulo": "Puerta", "descripcion": "Bisagra suelta"}), 201)
+    assert client.post(f"{BASE_A}/cotizaciones", headers=ana, json={
+        "incidencia_id": inc["id"], "proveedor_id": p_inact.id, "monto": 20000,
+    }).status_code == 409
+    asam = ok(client.post(f"{BASE_A}/asambleas", headers=ana, json={
+        "titulo": "Asamblea Test", "agenda": "Puntos varios", "fecha": "2027-06-01T19:00:00", "opciones": ["Sí", "No"],
+    }), 201)
+    assert client.post(f"{BASE_A}/asambleas/{asam['id']}/compromisos", headers=ana, json={
+        "titulo": "Revisar puerta", "responsable_id": r_inact.id,
+    }).status_code == 422
+
+
+def test_qa_financiero_una_sola_llamada_llm_y_auditoria_memoria(client, seed, db, monkeypatch):
+    ana = login(client, "edificio_a", "ana@x.cl")
+    monkeypatch.setattr(settings, "anthropic_api_key", "sk-ant-test")
+
+    llamadas_http = []
+    real_client = httpx.Client
+    orig_responder = llm.responder_consulta
+    usos_llm_param = []
+
+    def _spy_responder(*args, **kwargs):
+        usos_llm_param.append(kwargs.get("usar_llm"))
+        return orig_responder(*args, **kwargs)
+
+    def _orch_handler(request: httpx.Request) -> httpx.Response:
+        llamadas_http.append(str(request.url))
+        return httpx.Response(200, json={"content": [{"text": "Según los datos vigentes, la deuda y caja están al día."}]})
+
+    monkeypatch.setattr("app.services.llm.responder_consulta", _spy_responder)
+    monkeypatch.setattr(
+        "app.services.qa_engine.orchestrator.httpx.post",
+        lambda *a, **kw: real_client(transport=httpx.MockTransport(_orch_handler)).post(*a, **kw),
+    )
+
+    r_fin = ok(client.post(f"{BASE_A}/ia/preguntar", headers=ana, json={"pregunta": "¿Cuál es la deuda y saldo de caja actual?"}))
+    assert usos_llm_param == [False]
+    assert len(llamadas_http) == 1
+    assert "caja" in r_fin["respuesta"].lower() or "deuda" in r_fin["respuesta"].lower()
+
+    m = ok(client.post(f"{BASE_A}/ia/memoria", headers=ana, json={
+        "tipo": "episodica", "categoria": "   ", "clave_tema": "acuerdo_conserjeria",
+        "resumen": "Se acordó turno rotativo de conserjería los festivos.", "hechos_clave": ["turno"],
+    }), 201)
+    assert db.query(Evento).filter(Evento.edificio_id == "edificio_a", Evento.tipo == "ia.memoria_guardada").count() >= 1
+    assert m["id"] > 0

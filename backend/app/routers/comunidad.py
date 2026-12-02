@@ -448,6 +448,7 @@ def gestionar_garantia_reserva(edificio_id: str, reserva_id: int, body: dict, us
             edificio_id=ed.id,
             unidad_id=r.unidad_id,
             periodo=hoy_local().strftime("%Y-%m"),
+            categoria="otros",
             concepto=f"Ejecución de garantía espacio {espacio.nombre} (reserva #{r.id})"[:80],
             monto=espacio.garantia,
             saldo=espacio.garantia,
@@ -501,7 +502,7 @@ def penalizar_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin
 @router.post("/comunicados-torre", status_code=201)
 def comunicado_por_torre(edificio_id: str, body: dict, user: Admin, db: Session = Depends(get_db)):
     """Envía comunicado segmentado por torre específica (10.03)."""
-    from ..operations_models import Notificacion
+    from ..services.notifications import notificar
     ed = _ed(db, user, edificio_id)
     torre = str(body.get("torre", "")).strip()
     titulo = str(body.get("titulo", "")).strip()
@@ -513,17 +514,13 @@ def comunicado_por_torre(edificio_id: str, body: dict, user: Admin, db: Session 
     unidades = db.scalars(select(Unidad).where(Unidad.edificio_id == ed.id, Unidad.torre == torre)).all()
     if not unidades:
         raise HTTPException(404, f"No hay unidades registradas en torre '{torre}'")
-    com = Comunicado(edificio_id=ed.id, titulo=f"[Torre {torre}] {titulo}"[:160], cuerpo=cuerpo)
+    com = Comunicado(edificio_id=ed.id, autor_id=user.residente_id, titulo=f"[Torre {torre}] {titulo}"[:160], cuerpo=cuerpo)
     db.add(com)
     db.flush()
     uids = [u.id for u in unidades]
     residentes = db.scalars(select(Residente).where(
         Residente.edificio_id == ed.id, Residente.unidad_id.in_(uids), Residente.activo.is_(True))).all()
-    for res in residentes:
-        db.add(Notificacion(
-            edificio_id=ed.id, residente_id=res.id, clave=f"torre:{torre}:{com.id}",
-            titulo=com.titulo, texto=cuerpo, canal="app", estado="disponible",
-        ))
+    notificar(db, ed.id, residentes, com.titulo, cuerpo, clave=f"torre:{torre}:{com.id}")
     events.publish(db, ed.id, "comunicado.publicado", {"comunicado_id": com.id, "titulo": com.titulo, "torre": torre})
     db.commit()
     return {"id": com.id, "torre": torre, "unidades": len(uids), "notificados": len(residentes)}
@@ -609,6 +606,7 @@ def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
         clave=f"reserva:{r.id}:{r.estado}", externos=False,
     )
     db.commit()
+    cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id, "estado": r.estado}
 
 

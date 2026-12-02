@@ -44,7 +44,7 @@ class RecuperarConfirmarIn(BaseModel):
     @model_validator(mode="after")
     def limpiar(self):
         self.token = self.token.strip()
-        if not self.token:
+        if not self.token or not self.nueva_password.strip():
             raise ValueError("Token válido y contraseña entre 8 y 1024 caracteres son obligatorios")
         return self
 
@@ -81,6 +81,12 @@ class ResidenteIn(BaseModel):
     telefono: str = ""
     password: str | None = Field(None, min_length=8, max_length=1024)
     rol: Rol = Rol.residente
+
+    @model_validator(mode="after")
+    def validar_password_no_blanco(self):
+        if self.password is not None and not self.password.strip():
+            raise ValueError("La contraseña no puede contener sólo espacios")
+        return self
 
 
 class TagIn(BaseModel):
@@ -142,6 +148,14 @@ class GastoIn(BaseModel):
     servicio: str = Field("agua", min_length=1, max_length=20)
     categoria: Literal["cuota_base", "agua", "otros"] | None = None  # None: se deduce del tipo de base
 
+    @model_validator(mode="after")
+    def limpiar_gasto(self):
+        self.concepto = self.concepto.strip()
+        self.servicio = self.servicio.strip().lower()
+        if not self.concepto or not self.servicio:
+            raise ValueError("Concepto y servicio son obligatorios")
+        return self
+
 
 class GenerarGastosIn(BaseModel):
     periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -160,6 +174,12 @@ class ResidentePatch(BaseModel):
     rol: Rol | None = None
     activo: bool | None = None
     password: str | None = Field(None, min_length=8, max_length=1024)
+
+    @model_validator(mode="after")
+    def validar_password_no_blanco(self):
+        if self.password is not None and not self.password.strip():
+            raise ValueError("La contraseña no puede contener sólo espacios")
+        return self
 
 
 class TagPatch(BaseModel):
@@ -207,12 +227,27 @@ class CircularIn(BaseModel):
     asunto: str = Field(min_length=1, max_length=200, pattern=r"^[^\r\n]+$")
     cuerpo_html: str = Field(min_length=1, max_length=50000)
 
+    @model_validator(mode="after")
+    def limpiar_circular(self):
+        self.asunto = self.asunto.strip()
+        self.cuerpo_html = self.cuerpo_html.strip()
+        if not self.asunto or not self.cuerpo_html:
+            raise ValueError("Asunto y contenido son obligatorios")
+        return self
+
 
 class LecturaIn(BaseModel):
     unidad_id: int
     periodo: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     servicio: str = Field("agua", min_length=1, max_length=20)
     consumo: float = Field(ge=0, le=99999999999)
+
+    @model_validator(mode="after")
+    def limpiar_lectura(self):
+        self.servicio = self.servicio.strip().lower()
+        if not self.servicio:
+            raise ValueError("El servicio es obligatorio")
+        return self
 
 
 class VehiculoIn(BaseModel):
@@ -253,6 +288,10 @@ class ComunicadoIn(BaseModel):
 
     @model_validator(mode="after")
     def vigencia_local(self):
+        self.titulo = self.titulo.strip()
+        self.cuerpo = self.cuerpo.strip()
+        if len(self.titulo) < 3 or not self.cuerpo:
+            raise ValueError("Título (mínimo 3 caracteres) y cuerpo son obligatorios")
         if self.vigente_hasta and self.vigente_hasta.tzinfo:
             raise ValueError("Use hora local del edificio sin desplazamiento UTC")
         return self
@@ -267,6 +306,14 @@ class ComunicadoPatch(BaseModel):
 
     @model_validator(mode="after")
     def vigencia_local(self):
+        if self.titulo is not None:
+            self.titulo = self.titulo.strip()
+            if len(self.titulo) < 3:
+                raise ValueError("El título debe tener al menos 3 caracteres")
+        if self.cuerpo is not None:
+            self.cuerpo = self.cuerpo.strip()
+            if not self.cuerpo:
+                raise ValueError("El cuerpo no puede quedar vacío")
         if self.vigente_hasta and self.vigente_hasta.tzinfo:
             raise ValueError("Use hora local del edificio sin desplazamiento UTC")
         return self
@@ -296,6 +343,13 @@ class AvisoPagoIn(BaseModel):
     banco: str = Field(min_length=2, max_length=60)
     nro_operacion: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9\-]+$")
     fecha_transferencia: date
+
+    @model_validator(mode="after")
+    def limpiar_aviso(self):
+        self.banco = self.banco.strip()
+        if len(self.banco) < 2:
+            raise ValueError("Indique el banco de origen")
+        return self
 
 
 class ResolverAvisoIn(BaseModel):

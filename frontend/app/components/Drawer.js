@@ -24,7 +24,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
       const lista = (await api.tags()).filter((t) => t.unidad_id === u.id);
       if (!activoRef || activoRef.ok) setStickers(lista);
     } catch (e) {
-      if (!activoRef || activoRef.ok) setMsg({ ok: false, t: mensajeError(e) });
+      if (!activoRef || activoRef.ok) { setStickers([]); setMsg({ ok: false, t: mensajeError(e) }); }
     }
   };
   useEffect(() => {
@@ -117,7 +117,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
           })}
         </ul>
         {esAdmin && cupo > 0 && (
-          <form className="form" onSubmit={(e) => { e.preventDefault(); run(async () => { await api.addVehiculo({ unidad_id: u.id, patente: pat, descripcion: desc }); setPat(""); setDesc(""); }, "Vehículo registrado"); }}>
+          <form className="form" onSubmit={(e) => { e.preventDefault(); const patente = pat.trim(); if (!patente) { setMsg({ ok: false, t: "Escribe la patente del vehículo." }); return; } run(async () => { await api.addVehiculo({ unidad_id: u.id, patente, descripcion: desc.trim() }); setPat(""); setDesc(""); }, "Vehículo registrado"); }}>
             <label>Patente<input value={pat} onChange={(e) => setPat(e.target.value.toUpperCase())} placeholder="BBCD12" maxLength={8} required autoComplete="off" /></label>
             <label>Vehículo<input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Mazda 3 gris" maxLength={80} /></label>
             <button className="btn" disabled={busy}>Registrar vehículo</button>

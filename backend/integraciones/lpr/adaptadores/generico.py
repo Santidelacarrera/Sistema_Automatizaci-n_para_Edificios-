@@ -25,5 +25,7 @@ def parsear(payload: dict) -> Lectura:
             fecha = datetime.fromisoformat(str(payload["fecha"]).replace("Z", "+00:00"))
         except ValueError:
             raise LecturaInvalida("'fecha' no es ISO 8601")
+    direccion_raw = payload.get("direccion")
+    direccion = str(direccion_raw).strip().lower() if direccion_raw is not None and str(direccion_raw).strip() else None
     return Lectura(patente=normalizar_patente(str(payload.get("patente", ""))), confianza=confianza,
-                   camara=str(payload.get("camara", ""))[:40], fecha=fecha)
+                   camara=str(payload.get("camara", ""))[:40], fecha=fecha, direccion=direccion)

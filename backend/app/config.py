@@ -87,6 +87,10 @@ def validar_para_arranque(cfg: Settings = settings) -> None:
         raise RuntimeError(f"ZONA_HORARIA inválida: {cfg.zona_horaria}") from None
     if cfg.jwt_expire_minutes <= 0:
         raise RuntimeError("JWT_EXPIRE_MINUTES debe ser mayor que cero")
+    if cfg.db_pool_size <= 0 or cfg.db_pool_timeout <= 0:
+        raise RuntimeError("DB_POOL_SIZE y DB_POOL_TIMEOUT deben ser mayores que cero")
+    if cfg.login_max_intentos <= 0 or cfg.login_max_intentos_ip <= 0 or cfg.login_ventana_min <= 0:
+        raise RuntimeError("Los parámetros de bloqueo de login deben ser mayores que cero")
     if cfg.entorno == "produccion":
         if cfg.jwt_secret == JWT_POR_DEFECTO or len(cfg.jwt_secret) < 32:
             raise RuntimeError("En producción JWT_SECRET debe ser propio y tener al menos 32 caracteres")

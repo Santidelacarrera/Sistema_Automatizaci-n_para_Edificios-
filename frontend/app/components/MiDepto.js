@@ -37,12 +37,17 @@ function Visitas({ api, d, recargar, unidadId }) {
   const crear = async (e) => {
     e.preventDefault();
     if (busy) return;
+    const nombreLimpio = f.nombre_visita.trim();
+    if (nombreLimpio.length < 2) {
+      setMsg({ ok: false, t: "Escribe el nombre de la visita (mínimo 2 caracteres)." });
+      return;
+    }
     if (f.desde && f.hasta && new Date(f.hasta) <= new Date(f.desde)) {
       setMsg({ ok: false, t: "La fecha de término debe ser posterior a la de inicio." });
       return;
     }
     setBusy(true); setMsg(null);
-    try { await api.reservarVisita({ ...f, unidad_id: unidadId, desde: f.desde, hasta: f.hasta }); setF(vacio); setMsg({ ok: true, t: "Pase creado. Envíelo a su visita por WhatsApp." }); await recargar(); }
+    try { await api.reservarVisita({ ...f, nombre_visita: nombreLimpio, patente: f.patente.trim(), unidad_id: unidadId, desde: f.desde, hasta: f.hasta }); setF(vacio); setMsg({ ok: true, t: "Pase creado. Envíelo a su visita por WhatsApp." }); await recargar(); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
@@ -252,6 +257,7 @@ function MiPerfil({ api, onSalir }) {
 
   const guardarDatos = async (e) => {
     e.preventDefault(); if (busy || !p) return;
+    if ((p.nombre || "").trim().length < 2) { setMsg({ ok: false, t: "El nombre debe tener al menos 2 caracteres." }); return; }
     if (!emailValido(p.email)) { setMsg({ ok: false, t: "El correo no tiene un formato válido." }); return; }
     if (!telefonoValido(p.telefono)) { setMsg({ ok: false, t: "Teléfono: entre 8 y 15 dígitos (con +56 si es de Chile)." }); return; }
     setBusy(true); setMsg(null);
@@ -300,6 +306,7 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
   const [err, setErr] = useState("");
   const [f, setF] = useState({ monto: "", banco: "", nro_operacion: "", fecha_transferencia: hoyISO() });
   const [msg, setMsg] = useState(null);
+  const [pagoMsg, setPagoMsg] = useState(null);
   const [provPago, setProvPago] = useState("");
   const [pagando, setPagando] = useState(false);
   const [busyAviso, setBusyAviso] = useState(false);
@@ -348,20 +355,26 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
   const provActual = provPago || pasarela?.proveedor || "";
   const pagarEnLinea = async () => {
     if (pagando || !provActual) return;
-    setPagando(true); setErr(""); setMsg(null);
+    setPagando(true); setErr(""); setPagoMsg(null);
     try {
       const retorno = typeof window !== "undefined" ? `${window.location.origin}/mi-depto` : "";
-      const tx = await api.operar("POST", "/pagos/pasarela/iniciar", { proveedor: provActual, monto: c.deuda, url_retorno: retorno });
+      const payload = {
+        proveedor: provActual,
+        monto: c.deuda,
+        url_retorno: retorno,
+        ...(unidadId ? { unidad_id: unidadId } : {}),
+      };
+      const tx = await api.operar("POST", "/pagos/pasarela/iniciar", payload);
       if (provActual === "sandbox") {
         await api.operar("POST", `/pagos/pasarela/${tx.id}/confirmar`, { resultado_sandbox: "autorizada" });
-        setMsg({ ok: true, t: `Pago en línea sandbox autorizado (${tx.orden_compra}).` });
+        setPagoMsg({ ok: true, t: `Pago en línea sandbox autorizado (${tx.orden_compra}).` });
         await cargar();
       } else if (tx.url_pago && typeof window !== "undefined") {
         const destino = safeUrl(tx.url_pago);
         if (!destino) throw new Error("URL de pasarela inválida.");
         window.location.assign(destino);
       }
-    } catch (e) { setErr(mensajeError(e)); }
+    } catch (e) { setPagoMsg({ ok: false, t: mensajeError(e) }); }
     finally { setPagando(false); }
   };
   const contenido = (
@@ -376,9 +389,9 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
           <h3 id="h-cuenta">Gastos comunes</h3>
           {api.descargar && <button type="button" className="btn sec" disabled={descargando} onClick={async () => {
             if (descargando) return;
-            setDescargando(true);
+            setDescargando(true); setPagoMsg(null);
             try { await api.descargar(`/unidades/${d.unidad.id}/estado-cuenta.pdf`, "estado-cuenta.pdf"); }
-            catch (e) { setErr(mensajeError(e)); }
+            catch (e) { setPagoMsg({ ok: false, t: mensajeError(e) }); }
             finally { setDescargando(false); }
           }}>Descargar estado de cuenta PDF</button>}
           {c.saldo_favor > 0 && <p className="estado-ok">Saldo a favor: {clp(c.saldo_favor)}. Se aplicará a sus próximos gastos comunes.</p>}
@@ -387,11 +400,12 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
               {DESGLOSE.filter(([k]) => c.desglose[k] > 0).map(([k, t]) => <tr key={k}><td>{t}</td><td className="der">{clp(c.desglose[k])}</td></tr>)}
             </tbody><tfoot><tr><th>Total a pagar</th><th className="der">{clp(c.deuda)}</th></tr></tfoot></table>)}
             {api.operar && c.deuda > 0 && pasarela?.habilitada && <div className="fila-form" style={{ marginTop: "0.75rem" }}>
-              {pasarela.proveedores?.length > 1 && <label>Medio de pago<select value={provActual} onChange={(e) => setProvPago(e.target.value)}>{pasarela.proveedores.map((p) => <option key={p} value={p}>{ETIQUETAS_PASARELA[p] || p}</option>)}</select></label>}
+              {pasarela.proveedores?.length > 1 && <label>Medio de pago<select disabled={pagando} value={provActual} onChange={(e) => setProvPago(e.target.value)}>{pasarela.proveedores.map((p) => <option key={p} value={p}>{ETIQUETAS_PASARELA[p] || p}</option>)}</select></label>}
               <button type="button" className="btn" disabled={pagando} onClick={pagarEnLinea}>
                 {provActual === "sandbox" ? "Pagar en línea (Sandbox)" : "Pagar en línea"}
               </button>
             </div>}
+          <Estado msg={pagoMsg} />
           <p className="nota">Al transferir, escriba el código <code>{d.unidad.codigo_cobro}</code> en el comentario para que se asigne solo.</p>
         </section>
 

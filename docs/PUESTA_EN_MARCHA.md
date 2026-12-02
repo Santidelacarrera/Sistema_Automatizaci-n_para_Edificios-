@@ -4,10 +4,10 @@ Guía para instalar el sistema, cargar un edificio, conectar WhatsApp y correo, 
 portón. Todo lo sensible (contraseñas, claves de dispositivo, tokens) va en `.env` o en variables
 de entorno, nunca en el repositorio.
 
-> **Estado de lo probado.** Probado con ejecución real: migraciones, carga de datos por CLI,
-> API y panel en modo demo (Chrome). Probado con mocks: WhatsApp (Evolution API) y correo SMTP.
+> **Estado de lo probado.** Probado con ejecución real: migraciones Alembic contra PostgreSQL, carga de datos por CLI,
+> API + panel real (Playwright E2E y WCAG 2.1 AA), prueba de carga local, cola Redis + Celery y respaldo/restauración. Probado con mocks: WhatsApp (Evolution API) y correo SMTP.
 > **Sin probar aún**: envío real por WhatsApp y por correo, firmware en hardware, cámara LPR,
-> HTTPS en producción. Ver la lista de pruebas manuales al final.
+> HTTPS en producción (VPS + Let's Encrypt). Ver la lista de pruebas manuales al final.
 
 ## 1. Requisitos
 
@@ -192,12 +192,24 @@ Los lectores (ESP32) deben apuntar a `https://TU-DOMINIO` en producción (el fir
 
 ## 8. Docker Compose
 
+Con base de datos externa (Supabase / PostgreSQL — recomendado):
+
 ```bash
-cp .env.example .env          # completar, incluido DB_PASSWORD
-docker compose up -d --build  # redis, api (migra al arrancar), panel, proxy HTTPS, worker, beat
+python scripts/configurar_entorno.py         # genera .env con DATABASE_URL, JWT_SECRET, MFA_ENCRYPTION_KEY, DOMINIO y PAYMENT_GATEWAY_DEFAULT
+python scripts/verificar_conexiones.py       # valida PostgreSQL, Redis, SMTP y canales configurados
+python scripts/pre_deploy_check.py --prod    # chequeo pre-despliegue estricto
+docker compose up -d --build                 # redis, api (migra al arrancar), panel, proxy HTTPS, worker, beat
 docker compose ps
 docker compose logs -f api
 ```
+
+Con PostgreSQL local de prueba en Docker (deje `DATABASE_URL` vacía o comentada en `.env` y defina `DB_PASSWORD` de al menos 12 caracteres):
+
+```bash
+docker compose --profile db-local up -d --build
+```
+
+Si usa cámara LPR agregue `--profile lpr` (`LPR_EDIFICIO_ID`, `LPR_DEVICE_KEY`, `LPR_TOKEN_CAMARA` y opcionalmente `LPR_REDIS_URL=redis://redis:6379/1` en `.env`).
 
 - `api` aplica `alembic upgrade head` antes de iniciar uvicorn.
 - `worker` ejecuta las tareas de correo y avisos; `beat` libera las visitas no llegadas.

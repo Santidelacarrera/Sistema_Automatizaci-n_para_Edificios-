@@ -8,12 +8,13 @@ las cadenas de conexión y las claves se borran de los mensajes de error antes d
 Código de salida: 0 si nada falló, 1 si algún chequeo falló.
 """
 import argparse
+import os
 import smtplib
 import ssl
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "backend"))
@@ -50,6 +51,10 @@ def _secretos(cfg) -> list[str]:
         getattr(cfg, "khipu_api_key", ""), getattr(cfg, "fcm_server_key", ""),
         getattr(cfg, "twilio_auth_token", ""),
     ]
+    if getattr(cfg, "docmind_tenants", None) and isinstance(cfg.docmind_tenants, dict):
+        for datos in cfg.docmind_tenants.values():
+            if isinstance(datos, dict) and datos.get("api_key"):
+                extra.append(str(datos["api_key"]))
     if cfg.database_url:
         try:
             url = make_url(cfg.database_url)
@@ -98,9 +103,11 @@ def chequear_base(cfg) -> Resultado:
         return Resultado(nombre, NO_CONFIGURADO, "Se usaría SQLite local (sólo desarrollo). Ejecute el asistente si usa Supabase.")
     if ":6543/" in cfg.database_url:
         return Resultado(nombre, FALLO, "Puerto 6543 (transaction pooler de Supabase) rompe Alembic y transacciones. Use puerto 5432 (session pooler).")
+    from app.db import normalizar_database_url
+    db_url = normalizar_database_url(cfg.database_url)
     engine = None
     try:
-        engine = create_engine(cfg.database_url, connect_args=_args_conexion(cfg.database_url), pool_pre_ping=True)
+        engine = create_engine(db_url, connect_args=_args_conexion(db_url), pool_pre_ping=True)
         with engine.connect() as c:
             c.execute(text("SELECT 1"))
     except Exception as e:
@@ -133,6 +140,8 @@ def chequear_migraciones(cfg) -> Resultado:
     nombre = "Migraciones (Alembic)"
     if not cfg.database_url:
         return Resultado(nombre, NO_CONFIGURADO, "Sin base configurada.")
+    from app.db import normalizar_database_url
+    db_url = normalizar_database_url(cfg.database_url)
     engine = None
     try:
         from alembic.config import Config
@@ -141,7 +150,7 @@ def chequear_migraciones(cfg) -> Resultado:
         acfg = Config(str(RAIZ / "backend" / "alembic.ini"))
         acfg.set_main_option("script_location", str(RAIZ / "backend" / "migrations"))
         head = ScriptDirectory.from_config(acfg).get_current_head()
-        engine = create_engine(cfg.database_url, connect_args=_args_conexion(cfg.database_url))
+        engine = create_engine(db_url, connect_args=_args_conexion(db_url))
         with engine.connect() as c:
             actual = MigrationContext.configure(c).get_current_revision()
     except Exception as e:
@@ -287,11 +296,90 @@ def chequear_pasarela(cfg) -> Resultado:
     return Resultado(nombre, OK, f"habilitada(s): {', '.join(activos)} (predeterminada: {pref})")
 
 
-def verificar_todo(cfg) -> list[Resultado]:
+def chequear_docmind(cfg) -> Resultado:
+    nombre = "Documentos (DOCMIND)"
+    url = (getattr(cfg, "docmind_url", "") or "").strip()
+    tenants = getattr(cfg, "docmind_tenants", {}) or {}
+    if not url and not tenants:
+        return Resultado(nombre, NO_CONFIGURADO, "Sin DOCMIND_URL ni DOCMIND_TENANTS (opcional).")
+    if not url or not isinstance(tenants, dict) or not tenants:
+        return Resultado(nombre, FALLO, "Configuración incompleta: defina tanto DOCMIND_URL como DOCMIND_TENANTS.")
+    parsed = urlparse(url)
+    seguro = (parsed.scheme == "https" and bool(parsed.hostname)) or (
+        cfg.entorno != "produccion" and parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "docmind")
+    )
+    if not seguro or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return Resultado(nombre, FALLO, "DOCMIND_URL inválida (use https:// en producción sin credenciales ni query).")
+    from uuid import UUID
+    vistos: set[str] = set()
+    for eid, datos in tenants.items():
+        if not isinstance(datos, dict) or not all(datos.get(k) for k in ("organization_id", "project_id", "api_key")):
+            return Resultado(nombre, FALLO, f"Faltan credenciales DOCMIND para el edificio '{eid}'.")
+        try:
+            UUID(str(datos["organization_id"]))
+            pid = str(UUID(str(datos["project_id"])))
+        except (ValueError, TypeError, AttributeError):
+            return Resultado(nombre, FALLO, f"UUID inválido en DOCMIND_TENANTS para '{eid}'.")
+        if pid in vistos:
+            return Resultado(nombre, FALLO, "Cada edificio debe tener un project_id de DOCMIND exclusivo.")
+        vistos.add(pid)
+    return Resultado(nombre, OK, f"{len(tenants)} edificio(s) configurado(s)")
+
+
+def chequear_lpr(env: dict[str, str] | None = None) -> Resultado:
+    nombre = "Traductor LPR"
+    fuente = env if env is not None else {}
+    claves_lpr = ("LPR_BACKEND_URL", "LPR_EDIFICIO_ID", "LPR_DEVICE_KEY", "LPR_TOKEN_CAMARA")
+    if not any(fuente.get(k) for k in (*claves_lpr, "LPR_REDIS_URL", "LPR_ADAPTADOR")):
+        return Resultado(nombre, NO_CONFIGURADO, "Sin variables LPR_* (sólo necesario con --profile lpr).")
+    faltan = [k for k in ("LPR_EDIFICIO_ID", "LPR_DEVICE_KEY", "LPR_TOKEN_CAMARA") if not fuente.get(k)]
+    if faltan:
+        return Resultado(nombre, FALLO, f"Faltan variables LPR: {', '.join(faltan)}.")
+    from integraciones.lpr import adaptadores
+    from integraciones.lpr.config import Config as LprConfig
+    lpr_env = dict(fuente)
+    lpr_env.setdefault("LPR_BACKEND_URL", "http://api:8000")
+    try:
+        lcfg = LprConfig.desde_entorno(lpr_env)
+        adaptadores.cargar(lcfg.adaptador)
+    except Exception as e:
+        return Resultado(nombre, FALLO, limpiar(str(e), [fuente.get("LPR_DEVICE_KEY", ""), fuente.get("LPR_TOKEN_CAMARA", "")]))
+    if len(lcfg.token_camara) < 16 or len(lcfg.device_key) < 16:
+        return Resultado(nombre, FALLO, "LPR_TOKEN_CAMARA y LPR_DEVICE_KEY deben tener al menos 16 caracteres.")
+    if lcfg.redis_url:
+        cli = None
+        try:
+            import redis
+            cli = redis.Redis.from_url(lcfg.redis_url, socket_timeout=2, socket_connect_timeout=2)
+            cli.ping()
+        except Exception as e:
+            return Resultado(nombre, FALLO, f"LPR_REDIS_URL no responde ({e.__class__.__name__}).")
+        finally:
+            if cli is not None:
+                try:
+                    cli.close()
+                except Exception:  # noqa: BLE001
+                    pass
+    return Resultado(nombre, OK, f"edificio={lcfg.edificio_id} adaptador={lcfg.adaptador}")
+
+
+def _leer_env_archivo(ruta: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    if ruta.exists():
+        for raw in ruta.read_text(encoding="utf-8", errors="replace").splitlines():
+            linea = raw.strip()
+            if not linea or linea.startswith("#") or "=" not in linea:
+                continue
+            k, v = linea.split("=", 1)
+            env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    return env
+
+
+def verificar_todo(cfg, env: dict[str, str] | None = None) -> list[Resultado]:
     return [chequear_jwt(cfg), chequear_mfa(cfg), chequear_cors(cfg), chequear_webhook(cfg),
             chequear_whatsapp_cloud(cfg), chequear_base(cfg), chequear_migraciones(cfg),
             chequear_redis(cfg), chequear_smtp(cfg), chequear_evolution(cfg), chequear_anthropic(cfg),
-            chequear_pasarela(cfg)]
+            chequear_pasarela(cfg), chequear_docmind(cfg), chequear_lpr(env)]
 
 
 def codigo_salida(resultados: list[Resultado]) -> int:
@@ -308,7 +396,7 @@ def main(argv=None) -> int:
         return 2
     from app.config import Settings
     cfg = Settings(_env_file=ruta)
-    resultados = verificar_todo(cfg)
+    resultados = verificar_todo(cfg, env=_leer_env_archivo(ruta))
     marcas = {OK: "[OK]", FALLO: "[FALLÓ]", NO_CONFIGURADO: "[NO CONFIGURADO]"}
     for r in resultados:
         print(f"{marcas[r.estado]:<18} {r.nombre}: {r.mensaje}")

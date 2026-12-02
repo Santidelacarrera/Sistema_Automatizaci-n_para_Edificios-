@@ -304,7 +304,7 @@ def crear_organizacion(body: dict, user: Global, db: Session = Depends(get_db)):
 def agregar_miembro_organizacion(org_id: int, body: dict, user: Global, db: Session = Depends(get_db)):
     """Agrega un miembro con rol interno a una organización SaaS (24.03)."""
     from ..operations_models import MiembroOrganizacion, Organizacion
-    org = db.get(Organizacion, org_id)
+    org = db.scalar(select(Organizacion).where(Organizacion.id == org_id).with_for_update())
     if not org:
         raise HTTPException(404, "Organización no existe")
     if not org.activo:
@@ -356,7 +356,7 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
         if not isinstance(pw_entrada, str):
             raise HTTPException(422, "La contraseña del administrador debe ser texto válido")
         admin_pw = pw_entrada
-        if len(admin_pw) < 8 or len(admin_pw) > 1024:
+        if not admin_pw.strip() or len(admin_pw) < 8 or len(admin_pw) > 1024:
             raise HTTPException(422, "La contraseña del administrador debe tener al menos 8 caracteres")
     else:
         admin_pw = secrets.token_urlsafe(14)
@@ -364,8 +364,8 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
     unidades_in = body["unidades"] if "unidades" in body else ["101", "102"]
     if not isinstance(unidades_in, list):
         raise HTTPException(422, "unidades debe ser una lista")
-    unidades_limpias = [u.strip()[:20] for u in unidades_in if isinstance(u, str) and u.strip()]
-    if (not re.fullmatch(r"[a-z0-9_-]{2,40}", ed_id) or len(nombre_ed) < 2
+    unidades_limpias = [u.strip() for u in unidades_in if isinstance(u, str) and 1 <= len(u.strip()) <= 20]
+    if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,39}", ed_id) or len(nombre_ed) < 2
             or not email_valido(admin_email)
             or not (1 <= len(unidades_limpias) <= 2000)
             or len(unidades_limpias) != len(unidades_in)
@@ -396,6 +396,8 @@ def onboarding_edificio(body: dict, user: Global, db: Session = Depends(get_db))
         cod = f"CC-{ed_hash}-{num}"[:30]
         if cod in usados_codigos or db.scalar(select(Unidad.id).where(Unidad.codigo_cobro == cod)):
             cod = f"CC-{ed_hash}-{idx}-{num}"[:30]
+        while cod in usados_codigos or db.scalar(select(Unidad.id).where(Unidad.codigo_cobro == cod)):
+            cod = f"CC-{ed_hash}-{idx}-{secrets.token_hex(2).upper()}"[:30]
         usados_codigos.add(cod)
         coef_u = float(coef_base + (resto_coef if idx == n_u else Decimal("0")))
         u = Unidad(edificio_id=ed.id, numero=num, coeficiente=coef_u, codigo_cobro=cod)

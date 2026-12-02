@@ -30,8 +30,10 @@ def leer_cartola(contenido: bytes | str) -> list[dict]:
             contenido = contenido.decode("utf-8-sig")
         except UnicodeDecodeError:
             contenido = contenido.decode("cp1252")
+    primera = next((ln for ln in contenido.splitlines() if ln.strip()), "")
+    sep = ";" if (";" in primera and "," not in primera) else ","
     try:
-        df = pd.read_csv(io.StringIO(contenido), dtype=str).rename(columns=str.lower)
+        df = pd.read_csv(io.StringIO(contenido), dtype=str, sep=sep).rename(columns=lambda c: str(c).strip().lower())
     except (pd.errors.EmptyDataError, pd.errors.ParserError) as exc:
         raise ValueError("Cartola CSV vacía o con formato inválido") from exc
     for col in ("fecha", "descripcion", "monto"):
@@ -39,6 +41,8 @@ def leer_cartola(contenido: bytes | str) -> list[dict]:
             raise ValueError(f"Cartola sin columna '{col}'")
     movs = []
     for i, r in df.iterrows():
+        if pd.isna(r["monto"]):
+            raise ValueError(f"Monto inválido en fila {i + 2}")
         raw_m = str(r["monto"]).strip().replace("$", "").replace(" ", "")
         try:
             if "," in raw_m:
@@ -62,11 +66,12 @@ def leer_cartola(contenido: bytes | str) -> list[dict]:
             fecha_val = ts.date()
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Fecha inválida en fila {i + 2}") from exc
-        raw_id = str(r.get("id") if "id" in df.columns and pd.notna(r.get("id")) else f"{r['fecha']}|{r['descripcion']}|{monto}|{i}")
+        desc = "" if pd.isna(r["descripcion"]) else str(r["descripcion"]).strip()
+        raw_id = str(r.get("id") if "id" in df.columns and pd.notna(r.get("id")) else f"{r['fecha']}|{desc}|{monto}|{i}")
         if len(raw_id) > 80:
             raw_id = "h:" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:62]
         movs.append({"fecha": fecha_val,
-                     "descripcion": str(r["descripcion"]), "monto": monto,
+                     "descripcion": desc, "monto": monto,
                      "id": raw_id})
     return movs
 
@@ -121,7 +126,7 @@ def aplicar_credito(db, edificio_id):
     """Al generar cargos consume anticipos, conservando el vínculo con cada pago original."""
     for u in db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id, Unidad.saldo_favor > 0)):
         for p in db.scalars(select(Pago).where(Pago.unidad_id == u.id, Pago.excedente > 0,
-                                               Pago.revertido.is_(False)).order_by(Pago.id)):
+                                               Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None)).order_by(Pago.id)):
             antes = Decimal(str(p.excedente))
             p.excedente = _distribuir(db, u.id, antes, p)
             u.saldo_favor = Decimal(str(u.saldo_favor)) - (antes - p.excedente)

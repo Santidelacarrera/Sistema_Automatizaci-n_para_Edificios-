@@ -95,6 +95,7 @@ async def cabeceras_de_seguridad(request, call_next):
         resp.headers.setdefault("Cache-Control", "no-store")  # respuestas con datos personales o métricas: no cachear
     if settings.entorno == "produccion":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        resp.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     return resp
 
 
@@ -103,9 +104,10 @@ app.add_middleware(
     allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=[
-        "Authorization", "Content-Type", "X-Device-Key",
+        "Authorization", "Content-Type", "X-Device-Key", "X-Request-Id",
         "X-Webhook-Token", "X-Signature", "X-Webhook-Signature", "X-Hub-Signature-256",
     ],
+    expose_headers=["X-Request-Id"],
 )
 app.include_router(devices.router)
 app.include_router(iot.device_router)

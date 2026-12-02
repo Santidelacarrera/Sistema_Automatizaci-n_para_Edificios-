@@ -343,6 +343,8 @@ def actualizar_movimiento_contable(edificio_id: str, movimiento_id: int, body: d
     nuevo_estado = str(body.get("estado") or "")
     if nuevo_estado not in ("aprobado", "pagado", "confirmado", "anulado"):
         raise HTTPException(422, "Estado inválido")
+    if nuevo_estado == "anulado" and m.pago_id is not None:
+        raise HTTPException(409, "Para anular un ingreso de pasarela debe revertir el pago correspondiente")
     m.estado = nuevo_estado
     if nuevo_estado in ("aprobado", "pagado"):
         m.aprobado_por = user.residente_id
@@ -546,6 +548,8 @@ def actualizar_convenio(edificio_id: str, convenio_id: int, body: dict, user: Ad
         raise HTTPException(404, "Convenio no existe en este edificio")
     if c.estado == "anulado":
         raise HTTPException(409, "El convenio está anulado")
+    if "registrar_cuota" in body and body["registrar_cuota"] is not None and not isinstance(body["registrar_cuota"], bool):
+        raise HTTPException(422, "registrar_cuota debe ser booleano")
     if body.get("registrar_cuota") is True:
         if c.estado != "activo":
             raise HTTPException(409, f"No se pueden registrar cuotas en convenio '{c.estado}'")
@@ -558,6 +562,8 @@ def actualizar_convenio(edificio_id: str, convenio_id: int, body: dict, user: Ad
         est = str(body["estado"]).strip().lower()
         if est not in ("activo", "cumplido", "incumplido", "anulado"):
             raise HTTPException(422, "Estado de convenio inválido")
+        if est == "activo" and c.cuotas_pagadas >= c.cuotas:
+            raise HTTPException(409, "El convenio ya completó todas sus cuotas")
         c.estado = est
     if "observaciones" in body and body["observaciones"] is not None:
         c.observaciones = str(body["observaciones"]).strip()[:400]
@@ -604,12 +610,17 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
     yo = db.get(Residente, user.residente_id)
+    raw_uid = body.get("unidad_id")
     if user.rol == Rol.residente:
+        if raw_uid not in (None, "") and _entero(raw_uid, "unidad_id") != yo.unidad_id:
+            raise HTTPException(403, "Sólo puede operar sobre su unidad")
         uid = yo.unidad_id
-    elif body.get("unidad_id") not in (None, ""):
-        uid = _entero(body.get("unidad_id"), "unidad_id")
+    elif raw_uid not in (None, ""):
+        uid = _entero(raw_uid, "unidad_id")
+    elif yo and yo.edificio_id == edificio_id:
+        uid = yo.unidad_id
     else:
-        uid = yo.unidad_id
+        raise HTTPException(422, "unidad_id requerido")
     u = recurso(db, Unidad, edificio_id, uid)
     idemp = str(body.get("idempotencia") or secrets.token_urlsafe(16))[:64]
     previa = db.scalar(select(TransaccionPasarela).where(

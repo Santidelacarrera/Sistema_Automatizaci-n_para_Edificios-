@@ -12,9 +12,24 @@ from app.config import Settings, ahora_local, settings, utcnow, validar_para_arr
 from app.db import normalizar_database_url
 from app.models import Edificio, EspacioComun, Evento, ReservaEspacio, Residente, Rol
 from app.operations_models import Organizacion, SegundoFactor
-from app.schemas import EntregaIn, PagoIn, ReglaIn, UnidadIn, VisitaIn
+from app.schemas import (
+    AvisoPagoIn,
+    CircularIn,
+    ComunicadoIn,
+    EntregaIn,
+    GastoIn,
+    LecturaIn,
+    PagoIn,
+    RecuperarConfirmarIn,
+    ReglaIn,
+    ResidenteIn,
+    ResidentePatch,
+    UnidadIn,
+    VisitaIn,
+)
 from app.security import hash_password
 from app.services import mfa as svc_mfa
+from app.services.cache import cache_get, cache_set
 from conftest import login
 
 BASE = "/edificios/edificio_a"
@@ -325,3 +340,128 @@ def test_tags_vincular_exige_vehicular_y_activo_y_visita_expirada(client, seed, 
     assert client.delete(f"{BASE}/vehiculos/{v_panel.json()['id']}", headers=admin_hdr).status_code == 200
     assert db.scalar(select(Evento).where(Evento.edificio_id == "edificio_a", Evento.tipo == "vehiculo.registrado"))
     assert db.scalar(select(Evento).where(Evento.edificio_id == "edificio_a", Evento.tipo == "vehiculo.baja"))
+
+
+def test_ciclo2_mfa_lockout_en_login_y_claims_estrictos(client, seed, db, monkeypatch):
+    monkeypatch.setattr(settings, "mfa_encryption_key", Fernet.generate_key().decode())
+    monkeypatch.setattr(settings, "login_max_intentos", 20)
+    ana = db.scalar(select(Residente).where(Residente.email == "ana@x.cl"))
+    sec = pyotp.random_base32()
+    db.add(SegundoFactor(
+        residente_id=ana.id,
+        secreto_cifrado=svc_mfa.cifrador().encrypt(sec.encode()).decode(),
+        activo=True,
+    ))
+    db.commit()
+
+    # 5 intentos con código MFA incorrecto activan bloqueo de SegundoFactor incluso tras recuperar clave
+    for i in range(5):
+        r = client.post("/auth/login", json={
+            "edificio_id": "edificio_a", "email": "ana@x.cl", "password": "secreto123", "codigo_mfa": f"00000{i}",
+        })
+        assert r.status_code == 401
+
+    db.expire_all()
+    factor = db.get(SegundoFactor, ana.id)
+    assert factor.intentos == 5 and factor.bloqueado_hasta is not None and factor.bloqueado_hasta > utcnow()
+
+    # Incluso con un código TOTP válido, permanece bloqueado hasta que expire bloqueado_hasta
+    codigo_valido = pyotp.TOTP(sec).now()
+    assert client.post("/auth/login", json={
+        "edificio_id": "edificio_a", "email": "ana@x.cl", "password": "secreto123", "codigo_mfa": codigo_valido,
+    }).status_code == 401
+
+    # Claims estrictos: sub booleano o mfa="true" (no booleano) son rechazados con 401
+    tok_sub_bool = jwt.encode({
+        "sub": True, "edificio_id": "edificio_a", "rol": "admin", "sv": ana.session_version,
+        "mfa": True, "exp": utcnow() + timedelta(minutes=10),
+    }, settings.jwt_secret, algorithm="HS256")
+    assert client.get(f"{BASE}/panel", headers={"Authorization": f"Bearer {tok_sub_bool}"}).status_code == 401
+
+    tok_mfa_str = jwt.encode({
+        "sub": str(ana.id), "edificio_id": "edificio_a", "rol": "admin", "sv": ana.session_version,
+        "mfa": "false", "exp": utcnow() + timedelta(minutes=10),
+    }, settings.jwt_secret, algorithm="HS256")
+    assert client.get(f"{BASE}/panel", headers={"Authorization": f"Bearer {tok_mfa_str}"}).status_code == 401
+
+
+def test_ciclo2_anonimizar_ultimo_admin_y_invalidacion_cache(client, seed, db):
+    uid_101 = seed["edificio_a", "101"].id
+    sup = Residente(
+        edificio_id="edificio_a", unidad_id=uid_101, nombre="Super C2",
+        rut="66.666.666-6", email="sup.c2@x.cl", telefono="56966666666",
+        rol=Rol.superadmin, password_hash=hash_password("secreto123"),
+    )
+    db.add(EspacioComun(edificio_id="edificio_a", nombre="Quincho C2", accion="quincho_c2", tarifa=0))
+    db.add(sup)
+    db.commit()
+
+    sup_hdr = login(client, "edificio_a", "sup.c2@x.cl")
+    admin_hdr = login(client, "edificio_a", "ana@x.cl")
+    ana = db.scalar(select(Residente).where(Residente.email == "ana@x.cl"))
+
+    # No se puede anonimizar al único administrador activo del edificio (409)
+    assert client.post(f"{BASE}/residentes/{ana.id}/anonimizar", headers=sup_hdr).status_code == 409
+
+    # Crear residente invalida caché del dashboard; crear regla invalida caché de espacios
+    cache_set("dash:edificio_a", {"stale": True}, ttl_s=60)
+    assert client.post(f"{BASE}/residentes", headers=admin_hdr, json={
+        "unidad_id": uid_101, "nombre": "Nuevo C2", "rut": "22.222.222-2", "email": "nuevo.c2@x.cl",
+    }).status_code == 201
+    assert cache_get("dash:edificio_a") is None
+
+    cache_set("espacios:edificio_a", [{"stale": True}], ttl_s=60)
+    assert client.post(f"{BASE}/reglas", headers=admin_hdr, json={
+        "accion": "quincho_c2", "tipo": "horario", "params": {"desde": "09:00", "hasta": "21:00"},
+    }).status_code == 201
+    assert cache_get("espacios:edificio_a") is None
+
+
+def test_ciclo2_onboarding_headers_prod_config_y_schemas(client, seed, db, monkeypatch):
+    uid_101 = seed["edificio_a", "101"].id
+    sup = Residente(
+        edificio_id="edificio_a", unidad_id=uid_101, nombre="Super C2B",
+        rut="77.777.777-7", email="sup.c2b@x.cl", telefono="56977777777",
+        rol=Rol.superadmin, password_hash=hash_password("secreto123"),
+    )
+    db.add(sup)
+    db.commit()
+    sup_hdr = login(client, "edificio_a", "sup.c2b@x.cl")
+
+    # Onboarding rechaza __saas__, password solo espacios y unidad > 20 chars
+    for payload in (
+        {"edificio_id": "__saas__", "nombre": "Edificio Saas", "admin_email": "adm@s.cl", "unidades": ["101"]},
+        {"edificio_id": "ed_c2_pw", "nombre": "Edificio Pw", "admin_email": "adm@p.cl", "admin_password": "        ", "unidades": ["101"]},
+        {"edificio_id": "ed_c2_u", "nombre": "Edificio U", "admin_email": "adm@u.cl", "unidades": ["U" * 21]},
+    ):
+        assert client.post("/saas/onboarding", headers=sup_hdr, json=payload).status_code == 422
+
+    # Cabecera CSP en producción y validación de pool/login en config
+    monkeypatch.setattr(settings, "entorno", "produccion")
+    r_health = client.get("/health", headers={"X-Request-Id": "req-c2-001"})
+    assert r_health.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'"
+    assert r_health.headers["X-Request-Id"] == "req-c2-001"
+    monkeypatch.setattr(settings, "entorno", "desarrollo")
+
+    with pytest.raises(RuntimeError, match="DB_POOL_SIZE"):
+        validar_para_arranque(Settings(entorno="desarrollo", db_pool_size=0))
+    with pytest.raises(RuntimeError, match="login"):
+        validar_para_arranque(Settings(entorno="desarrollo", login_max_intentos=0))
+
+    # Schemas rechazan cadenas en blanco
+    with pytest.raises(ValidationError):
+        GastoIn(concepto="   ", monto=1000)
+    with pytest.raises(ValidationError):
+        LecturaIn(unidad_id=1, periodo="2026-10", servicio="   ", consumo=10)
+    with pytest.raises(ValidationError):
+        CircularIn(asunto="Aviso", cuerpo_html="   ")
+    with pytest.raises(ValidationError):
+        ComunicadoIn(titulo="   ", cuerpo="Contenido")
+    with pytest.raises(ValidationError):
+        AvisoPagoIn(monto=5000, banco="  ", nro_operacion="OP-123", fecha_transferencia=ahora_local().date())
+    with pytest.raises(ValidationError):
+        RecuperarConfirmarIn(token="tok-123", nueva_password="        ")
+    with pytest.raises(ValidationError):
+        ResidenteIn(unidad_id=1, nombre="Ana", rut="12.345.678-5", password="        ")
+    with pytest.raises(ValidationError):
+        ResidentePatch(password="        ")

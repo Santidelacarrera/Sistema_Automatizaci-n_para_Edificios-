@@ -166,15 +166,55 @@ test("búsqueda global, dispositivos IoT laboratorio y aislamiento multi-tenant"
   await expect(page.getByRole("complementary", { name: "Departamento 102" })).toBeVisible();
   await page.getByRole("button", { name: "Cerrar ficha del departamento" }).click();
 
-  // 2. Dispositivos IoT laboratorio
+  // 2. Dispositivos IoT laboratorio (ciclo completo: registro -> heartbeat -> abrir -> obtener -> confirmar -> desactivar)
   await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
   await page.getByRole("button", { name: "Dispositivos", exact: true }).click();
   await page.getByLabel("Nombre del controlador").fill("Portón Lab E2E");
   await page.getByLabel("Puerta o punto de acceso").fill("vehicular");
   await page.getByRole("button", { name: "Registrar controlador" }).click();
-  await expect(page.getByText(/Clave del dispositivo #/)).toBeVisible();
+  const claveBox = page.locator("div.aviso.ok", { hasText: /Clave del dispositivo #/ });
+  await expect(claveBox).toBeVisible();
+  const claveTxt = await claveBox.textContent();
+  const devId = claveTxt.match(/Clave del dispositivo #(\d+)/)[1];
+  const devClave = (await claveBox.locator("code.gestion-recibo").textContent()).trim();
+
   await page.getByRole("button", { name: "Gestionar Portón Lab E2E" }).click();
   await expect(page.getByRole("button", { name: "Autorizar apertura simulada" })).toBeVisible();
+
+  const hb = await request.post(`${API}/api/v1/${ED}/dispositivos/${devId}/heartbeat`, {
+    headers: { "X-Device-Key": devClave },
+    data: { firmware: "1.0.0-e2e", bateria: 98 },
+  });
+  expect(hb.status()).toBe(200);
+
+  await page.getByLabel("Motivo del ensayo").fill("Apertura controlada E2E laboratorio");
+  await page.getByLabel("Contraseña para autorizar").fill(PASS);
+  await page.getByRole("button", { name: "Autorizar apertura simulada" }).click();
+  await expect(page.getByText("Operación registrada.")).toBeVisible();
+
+  const obt = await request.post(`${API}/api/v1/${ED}/dispositivos/${devId}/comandos/obtener`, {
+    headers: { "X-Device-Key": devClave },
+  });
+  expect(obt.status()).toBe(200);
+  const cmd = (await obt.json()).comando;
+  expect(cmd?.nonce).toBeTruthy();
+
+  const conf = await request.post(`${API}/api/v1/${ED}/dispositivos/${devId}/comandos/${cmd.id}/confirmar`, {
+    headers: { "X-Device-Key": devClave },
+    data: { nonce: cmd.nonce, estado: "ejecutado" },
+  });
+  expect(conf.status()).toBe(200);
+
+  await page.getByRole("button", { name: "Actualizar confirmaciones" }).click();
+  const itemCmd = page.locator("li", { hasText: "Apertura controlada E2E laboratorio" });
+  await expect(itemCmd).toContainText("ejecutado");
+  await expect(itemCmd).toContainText("Confirmado");
+
+  await page.getByRole("button", { name: "Actualizar estado" }).click();
+  const itemDev = page.locator("li", { hasText: "Portón Lab E2E" });
+  await expect(itemDev).toContainText("Conectado");
+  await expect(itemDev).toContainText("Batería 98%");
+
   await page.getByRole("button", { name: "Desactivar dispositivo" }).click();
   await expect(page.getByText("Operación registrada.")).toBeVisible();
 
@@ -183,4 +223,88 @@ test("búsqueda global, dispositivos IoT laboratorio y aislamiento multi-tenant"
   const token = (await login.json()).access_token;
   const cross = await request.get(`${API}/edificios/e2e_b/panel`, { headers: { Authorization: `Bearer ${token}` } });
   expect(cross.status()).toBe(403);
+});
+
+test("gestión de pagos: comprobante PDF, conciliación manual y reversa auditada contra backend real", async ({ page, request }) => {
+  const admLogin = await request.post(`${API}/auth/login`, { data: { edificio_id: ED, email: "admin@e2e.cl", password: PASS } });
+  const headers = { Authorization: `Bearer ${(await admLogin.json()).access_token}` };
+  const panel = await (await request.get(`${API}/edificios/${ED}/panel`, { headers })).json();
+  const u103 = panel.unidades.find((u) => u.numero === "103");
+  const reg = await request.post(`${API}/edificios/${ED}/pagos`, {
+    headers,
+    data: { unidad_id: u103.id, monto: 12000, referencia: "Pago E2E Reversa", ref_externa: "REV-E2E-103" },
+  });
+  expect(reg.status()).toBe(200);
+
+  const concRes = await request.post(`${API}/edificios/${ED}/conciliacion`, {
+    headers,
+    multipart: {
+      cartola: {
+        name: "sinmatch.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("fecha,descripcion,monto,id\n06/02/2026,Deposito sin match E2E,8500,sinmatch-e2e-1\n"),
+      },
+    },
+  });
+  expect(concRes.status()).toBe(200);
+
+  await entrar(page);
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+  await page.getByRole("button", { name: "Consultar pagos" }).click();
+
+  const itemSinMatch = page.locator("li", { hasText: "Deposito sin match E2E" }).first();
+  await expect(itemSinMatch).toContainText("Sin conciliar");
+  await itemSinMatch.getByRole("button", { name: "Conciliar manualmente" }).click();
+  await page.getByLabel("Departamento destino").selectOption({ label: "202" });
+  await page.getByRole("button", { name: "Confirmar conciliación" }).click();
+  await expect(page.getByRole("status")).toContainText("Pago conciliado manualmente.");
+  await expect(itemSinMatch).toContainText("Registrado");
+
+  const itemPago = page.locator("li", { hasText: "Pago E2E Reversa" }).first();
+  await expect(itemPago).toBeVisible();
+  await expect(itemPago).toContainText("Registrado");
+
+  const [dlComp] = await Promise.all([
+    page.waitForEvent("download"),
+    itemPago.getByRole("button", { name: "Comprobante PDF" }).click(),
+  ]);
+  expect(fs.readFileSync(await dlComp.path()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+  await itemPago.getByRole("button", { name: /Revertir pago/ }).click();
+  await page.getByLabel("Motivo de reversa").fill("Reversa auditada de prueba E2E");
+  await page.getByRole("button", { name: "Confirmar reversa" }).click();
+  await expect(itemPago).toContainText("Revertido");
+});
+
+test("PortalPropietario embebido: admin paga deuda de otra unidad (201) vía pasarela Sandbox", async ({ page, request }) => {
+  const admLogin = await request.post(`${API}/auth/login`, { data: { edificio_id: ED, email: "admin@e2e.cl", password: PASS } });
+  const headers = { Authorization: `Bearer ${(await admLogin.json()).access_token}` };
+  const panel = await (await request.get(`${API}/edificios/${ED}/panel`, { headers })).json();
+  const u101 = panel.unidades.find((u) => u.numero === "101");
+  const u201 = panel.unidades.find((u) => u.numero === "201");
+  const deuda201Inicial = (await (await request.get(`${API}/edificios/${ED}/unidades/${u201.id}/deuda`, { headers })).json()).deuda;
+  if (deuda201Inicial <= 0) {
+    const multa = await request.post(`${API}/edificios/${ED}/finanzas/multas`, {
+      headers,
+      data: { unidad_id: u201.id, monto: 15000, motivo: "Multa PortalPropietario E2E" },
+    });
+    expect(multa.status()).toBe(201);
+  }
+  const deuda101Antes = (await (await request.get(`${API}/edificios/${ED}/unidades/${u101.id}/deuda`, { headers })).json()).deuda;
+
+  await entrar(page);
+  await page.getByRole("gridcell", { name: /Departamento 201/ }).click();
+  await page.getByRole("button", { name: /Ver Portal como este Propietario/ }).click();
+  await expect(page.getByRole("heading", { name: "Mi depto" })).toBeVisible();
+
+  const btnSandbox = page.getByRole("button", { name: "Pagar en línea (Sandbox)" });
+  await expect(btnSandbox).toBeVisible();
+  await btnSandbox.click();
+  await expect(page.getByText(/Pago en línea sandbox autorizado/)).toBeVisible();
+  await expect(page.getByText(/Al día, sin saldo pendiente/)).toBeVisible();
+
+  const deuda201Despues = (await (await request.get(`${API}/edificios/${ED}/unidades/${u201.id}/deuda`, { headers })).json()).deuda;
+  const deuda101Despues = (await (await request.get(`${API}/edificios/${ED}/unidades/${u101.id}/deuda`, { headers })).json()).deuda;
+  expect(deuda201Despues).toBe(0);
+  expect(deuda101Despues).toBe(deuda101Antes);
 });

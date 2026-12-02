@@ -395,16 +395,24 @@ export default function Finanzas({ api, data, onChange }) {
   const [sec, setSec] = useState("gastos");
   const [periodos, setPeriodos] = useState([]);
   const [errCarga, setErrCarga] = useState("");
+  const [descargandoPdf, setDescargandoPdf] = useState(false);
   const [refrescoMora, setRefrescoMora] = useState(0);
   const cargar = async () => { try { setPeriodos(await api.periodosGastos()); setErrCarga(""); } catch (e) { setErrCarga(mensajeError(e)); } };
   const refrescar = () => { setRefrescoMora((r) => r + 1); onChange(); };
   useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const descargarResumen = async () => {
+    if (descargandoPdf) return;
+    setDescargandoPdf(true); setErrCarga("");
+    try { await api.descargar("/finanzas/resumen.pdf", "resumen-finanzas.pdf"); }
+    catch (e) { setErrCarga(mensajeError(e)); }
+    finally { setDescargandoPdf(false); }
+  };
   return (
     <div className="finanzas-vista">
       <header className="vista-cab">
         <h2>Finanzas</h2>
         <p>Genere los gastos comunes del mes, concilie pagos con la cartola y avise a los residentes.</p>
-        {api.descargar && <button type="button" className="btn sec" onClick={() => api.descargar("/finanzas/resumen.pdf", "resumen-finanzas.pdf").catch((e) => setErrCarga(mensajeError(e)))}>Descargar resumen financiero PDF</button>}
+        {api.descargar && <button type="button" className="btn sec" disabled={descargandoPdf} onClick={descargarResumen}>Descargar resumen financiero PDF</button>}
       </header>
       <div className="subtabs" role="tablist" aria-label="Secciones de finanzas">
         {SECCIONES.map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "tab on" : "tab"} onClick={() => setSec(k)}>{t}</button>)}

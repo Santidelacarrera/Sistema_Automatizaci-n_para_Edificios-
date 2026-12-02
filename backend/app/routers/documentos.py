@@ -85,7 +85,8 @@ def subir(edificio_id: str, user: Admin, file: UploadFile = File(...), titulo: s
     previo = db.scalar(select(Documento).where(Documento.edificio_id == edificio_id, Documento.externo_id == externo_id))
     if previo:
         return {**ficha(previo, CAMPOS), "duplicado": True}
-    d = Documento(edificio_id=edificio_id, externo_id=externo_id, titulo=titulo.strip(), categoria=categoria,
+    d = Documento(edificio_id=edificio_id, externo_id=externo_id, titulo=titulo.strip(),
+                   categoria=categoria.strip() or "general",
                    publico_comunidad=publico_comunidad, vence=vence, creado_por=user.residente_id)
     db.add(d)
     db.flush()

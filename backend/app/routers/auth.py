@@ -74,13 +74,21 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     if ok:
         factor = db.scalar(select(SegundoFactor).where(SegundoFactor.residente_id == r.id).with_for_update())
         if factor and factor.activo:
-            if factor.bloqueado_hasta and factor.bloqueado_hasta > utcnow():
+            ahora_utc = utcnow()
+            if factor.bloqueado_hasta and factor.bloqueado_hasta > ahora_utc:
                 ok = False
             else:
+                if factor.bloqueado_hasta and factor.bloqueado_hasta <= ahora_utc:
+                    factor.intentos = 0
+                    factor.bloqueado_hasta = None
                 ok = mfa.verificar(factor, body.codigo_mfa)
                 if ok:
                     factor.intentos = 0
                     factor.bloqueado_hasta = None
+                else:
+                    factor.intentos += 1
+                    if factor.intentos >= 5:
+                        factor.bloqueado_hasta = ahora_utc + timedelta(minutes=15)
     db.add(IntentoLogin(clave=clave, ip=ip, exitoso=ok))
     if not ok:
         db.commit()
@@ -148,8 +156,10 @@ def solicitar_recuperacion(body: RecuperarSolicitarIn, request: Request, db: Ses
                 try:
                     from ..tasks import enviar_email
                     enviar_email.delay(r.email, "Recuperación de acceso", cuerpo)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    from ..services.logging_json import emitir_log_json
+                    emitir_log_json("warning", "auth.recuperacion_email_error",
+                                    edificio_id=edificio_id, residente_id=r.id, clase=exc.__class__.__name__)
     resp = {"mensaje": "Si la cuenta existe y está activa, se envió una instrucción de recuperación."}
     if settings.entorno != "produccion" and token_claro:
         resp["token_desarrollo"] = token_claro
@@ -176,7 +186,7 @@ def confirmar_recuperacion(body: RecuperarConfirmarIn, request: Request, db: Ses
         db.add(IntentoLogin(clave=clave_tok, ip=ip, exitoso=False))
         db.commit()
         raise HTTPException(401, "Token de recuperación inválido o expirado")
-    r = db.get(Residente, reg.residente_id)
+    r = db.scalar(select(Residente).where(Residente.id == reg.residente_id).with_for_update())
     if not r or not r.activo:
         db.add(IntentoLogin(clave=clave_tok, ip=ip, exitoso=False))
         db.commit()

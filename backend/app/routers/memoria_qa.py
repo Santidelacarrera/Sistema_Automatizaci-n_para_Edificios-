@@ -131,6 +131,7 @@ def guardar_memoria_manual(edificio_id: str, body: dict, user: Admin, db: Sessio
             fuente_ref=str(body.get("fuente_ref") or "manual"),
             unidad_id=unidad_id,
         )
+        auditar(db, user, edificio_id, "ia.memoria_guardada", m.id, clase="entidad")
         db.commit()
         return {"id": m.id, "tipo": "entidad", "entidad_clave": m.entidad_clave}
 
@@ -145,13 +146,15 @@ def guardar_memoria_manual(edificio_id: str, body: dict, user: Admin, db: Sessio
         raise HTTPException(422, "clave_tema (2-120 chars) y resumen (5-4000 chars) requeridos")
     if len(hechos_clave) > 50:
         raise HTTPException(422, "Máximo 50 hechos clave permitidos")
+    categoria = str(body.get("categoria") or "").strip()[:50] or "decision"
     m = guardar_memoria_episodica(
-        db, edificio_id, str(body.get("categoria") or "decision"), tema, resumen,
+        db, edificio_id, categoria, tema, resumen,
         hechos_clave=[str(h) for h in hechos_clave],
         fuente_ref=str(body.get("fuente_ref") or "manual"),
         residente_id=user.residente_id,
         unidad_id=unidad_id,
     )
+    auditar(db, user, edificio_id, "ia.memoria_guardada", m.id, clase="episodica")
     db.commit()
     return {"id": m.id, "tipo": "episodica", "clave_tema": m.clave_tema, "reemplaza_id": m.reemplaza_id}
 

@@ -256,7 +256,9 @@ def crear_compromiso(edificio_id: str, asamblea_id: int, body: CompromisoIn, use
     edificio(db, user, edificio_id, True)
     a = recurso(db, Asamblea, edificio_id, asamblea_id)
     if body.responsable_id is not None:
-        recurso(db, Residente, edificio_id, body.responsable_id)
+        resp_r = recurso(db, Residente, edificio_id, body.responsable_id)
+        if not resp_r.activo:
+            raise HTTPException(422, "El responsable debe ser un residente activo")
     c = CompromisoAsamblea(edificio_id=edificio_id, asamblea_id=a.id, titulo=body.titulo,
                            responsable_id=body.responsable_id, vencimiento=body.vencimiento,
                            notas=body.notas)

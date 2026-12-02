@@ -87,8 +87,14 @@ export function Comunicados({ api }) {
 
   const publicar = async (e) => {
     e.preventDefault(); if (busy) return;
+    const titulo = f.titulo.trim();
+    const cuerpo = f.cuerpo.trim();
+    if (titulo.length < 3 || !cuerpo) {
+      setMsg({ ok: false, t: "Escribe un título (mínimo 3 caracteres) y el mensaje." });
+      return;
+    }
     setBusy(true); setMsg(null);
-    try { await api.publicarComunicado(f); setF(vacio); setMsg({ ok: true, t: "Comunicado publicado en el muro." }); await recargar(); }
+    try { await api.publicarComunicado({ ...f, titulo, cuerpo }); setF(vacio); setMsg({ ok: true, t: "Comunicado publicado en el muro." }); await recargar(); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
@@ -206,7 +212,7 @@ export function Espacios({ api }) {
   };
   const abrirBloqueos = async (e) => {
     if (busy) return;
-    setBusy(true); setBloqueoEsp(e); setMsg(null);
+    setBusy(true); setEdit(null); setBloqueoEsp(e); setBloqueos([]); setMsg(null);
     try { setBloqueos(await api.operar("GET", `/espacios-comunes/${e.id}/bloqueos`)); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
@@ -245,7 +251,7 @@ export function Espacios({ api }) {
             <tr key={e.id}><td>{e.nombre}</td><td className="der">{e.tarifa ? clp(e.tarifa) : "Sin costo"}</td>
               <td className="der">{e.garantia ? clp(e.garantia) : "Sin garantía"}</td>
               <td className="der">{e.aforo ? `${e.aforo} personas` : "Sin límite"}</td>
-              <td className="acc"><button type="button" className="mini" disabled={busy} onClick={() => { setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
+              <td className="acc"><button type="button" className="mini" disabled={busy} onClick={() => { setBloqueoEsp(null); setEdit({ ...e, garantia: e.garantia ?? 0 }); setMsg(null); }}>Editar</button>
                 {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => abrirBloqueos(e)}>Bloqueos</button>}</td></tr>))}</tbody>
         </table>)}
       {edit && (

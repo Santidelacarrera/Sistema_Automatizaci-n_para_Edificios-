@@ -63,7 +63,7 @@ def main() -> int:
 
     # 3. Verificación de rutas críticas y bloqueo de rutas internas en Caddyfile
     caddy = (ROOT / "Caddyfile").read_text(encoding="utf-8")
-    for ruta in ("/auth/*", "/edificios/*", "/api/*", "/saas/*", "/webhooks/*", "/ws/*", "/ready", "/health", "/lpr/evento"):
+    for ruta in ("/auth/*", "/edificios", "/edificios/*", "/api/*", "/saas/*", "/webhooks/*", "/ws/*", "/ready", "/health", "/lpr/evento"):
         if ruta not in caddy:
             print(f"ERROR: Caddyfile no enruta {ruta}")
             return 1
@@ -102,9 +102,12 @@ def main() -> int:
         if not env.get("CORS_ORIGINS"):
             errores.append("CORS_ORIGINS es obligatorio en producción.")
         dominio = env.get("DOMINIO", "").strip()
+        dom_low = dominio.lower()
         if not dominio:
             errores.append("DOMINIO es obligatorio en producción.")
-        elif dominio.startswith(("http://", "https://")) or "/" in dominio or " " in dominio or "ejemplo.cl" in dominio or dominio == "localhost":
+        elif (dom_low.startswith(("http://", "https://")) or "/" in dominio or " " in dominio or ":" in dominio
+              or "." not in dominio or dom_low == "localhost" or "ejemplo.cl" in dom_low or "ejemplo.com" in dom_low
+              or "tu-dominio" in dom_low or dom_low.endswith((".local", ".invalid"))):
             errores.append("DOMINIO debe ser un dominio público real sin protocolo ni barra (ej. panel.miempresa.cl).")
         db_url = env.get("DATABASE_URL", "")
         db_pw = env.get("DB_PASSWORD", "")
@@ -115,16 +118,25 @@ def main() -> int:
         if (not db_url or "@db:" in db_url) and (len(db_pw) < 12 or db_pw.lower().startswith("cambiar")):
             errores.append("DB_PASSWORD debe tener al menos 12 caracteres y no usar 'cambiar'.")
         cors = env.get("CORS_ORIGINS", "")
+        if "*" in [o.strip() for o in cors.split(",")]:
+            errores.append("CORS_ORIGINS no puede incluir '*' en producción.")
         if "localhost" in cors or "127.0.0.1" in cors:
             errores.append("CORS_ORIGINS no debe apuntar a localhost/127.0.0.1 en producción.")
         if env.get("CELERY_EAGER", "").strip().lower() == "true":
             errores.append("CELERY_EAGER debe ser false en producción.")
-        if env.get("PAYMENT_GATEWAY_DEFAULT", "").strip().lower() == "sandbox":
-            errores.append("PAYMENT_GATEWAY_DEFAULT no puede ser 'sandbox' en producción.")
-        if any(env.get(k) for k in ("LPR_EDIFICIO_ID", "LPR_DEVICE_KEY", "LPR_TOKEN_CAMARA")):
+        pasarela = (env.get("PAYMENT_GATEWAY_DEFAULT") or "sandbox").strip().lower()
+        if pasarela not in ("transbank", "mercadopago", "khipu"):
+            errores.append("PAYMENT_GATEWAY_DEFAULT en producción debe ser transbank, mercadopago o khipu (no 'sandbox').")
+        if any(env.get(k) for k in ("LPR_BACKEND_URL", "LPR_EDIFICIO_ID", "LPR_DEVICE_KEY", "LPR_TOKEN_CAMARA")):
+            faltan_lpr = [k for k in ("LPR_EDIFICIO_ID", "LPR_DEVICE_KEY", "LPR_TOKEN_CAMARA") if not env.get(k)]
+            if faltan_lpr:
+                errores.append(f"Configuración LPR incompleta; falta(n): {', '.join(faltan_lpr)}.")
             tok_lpr = env.get("LPR_TOKEN_CAMARA", "")
-            if len(tok_lpr) < 16 or tok_lpr.lower().startswith(("cambiar", "ejemplo")):
+            if tok_lpr and (len(tok_lpr) < 16 or tok_lpr.lower().startswith(("cambiar", "ejemplo"))):
                 errores.append("LPR_TOKEN_CAMARA debe tener al menos 16 caracteres y no usar valor de ejemplo.")
+            key_lpr = env.get("LPR_DEVICE_KEY", "")
+            if key_lpr and (len(key_lpr) < 16 or key_lpr.lower().startswith(("cambiar", "ejemplo", "pegar"))):
+                errores.append("LPR_DEVICE_KEY debe tener al menos 16 caracteres y no usar valor de ejemplo.")
         if errores:
             for e in errores:
                 print("PRODUCCIÓN:", e)

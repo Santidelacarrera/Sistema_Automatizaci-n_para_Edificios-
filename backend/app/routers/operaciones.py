@@ -1084,8 +1084,10 @@ def crear_cotizacion(edificio_id: str, body: dict, user: Admin, db: Session = De
     edificio(db, user, edificio_id, True)
     inc_id = _int_val(body.get("incidencia_id"), "incidencia_id")
     prov_id = _int_val(body.get("proveedor_id"), "proveedor_id")
-    recurso(db, Incidencia, edificio_id, inc_id)
-    recurso(db, Proveedor, edificio_id, prov_id)
+    inc = recurso(db, Incidencia, edificio_id, inc_id)
+    prov = recurso(db, Proveedor, edificio_id, prov_id)
+    if inc.estado in ("resuelta", "cerrada") or not prov.activo:
+        raise HTTPException(409, "La incidencia o el proveedor no admiten cotizaciones")
     monto_raw = body.get("monto")
     if monto_raw is None or isinstance(monto_raw, bool):
         raise HTTPException(422, "Monto inválido")
