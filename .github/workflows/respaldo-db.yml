@@ -1,0 +1,49 @@
+name: Respaldo diario PostgreSQL
+
+on:
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  respaldo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar secreto PROD_DATABASE_URL
+        id: check
+        env:
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          if [ -z "$PROD_DATABASE_URL" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "AVISO: Configure el secreto PROD_DATABASE_URL en Settings -> Secrets and variables -> Actions para activar respaldos automáticos diarios."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ejecutar pg_dump y validar con pg_restore
+        if: steps.check.outputs.ready == 'true'
+        env:
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          mkdir -p backups
+          FECHA="$(date -u +%Y%m%d-%H%M%S)"
+          ARCHIVO="edificios-${FECHA}.dump"
+          docker run --rm \
+            -v "$PWD/backups:/out" \
+            -e PROD_DATABASE_URL \
+            -e ARCHIVO="$ARCHIVO" \
+            postgres:18 \
+            sh -ec 'pg_dump --format=custom --no-owner --file="/out/${ARCHIVO}" "$PROD_DATABASE_URL" && pg_restore --list "/out/${ARCHIVO}" > /dev/null'
+          echo "RESPALDO_ARCHIVO=backups/${ARCHIVO}" >> "$GITHUB_ENV"
+
+      - name: Subir artefacto de respaldo (14 días)
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-postgres-${{ github.run_id }}
+          path: ${{ env.RESPALDO_ARCHIVO }}
+          retention-days: 14

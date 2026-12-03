@@ -1,0 +1,47 @@
+name: Monitoreo en vivo
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  healthcheck:
+    runs-on: ubuntu-latest
+    env:
+      PROD_API_URL: ${{ vars.PROD_API_URL || 'https://api-production-4cbdde93.up.railway.app' }}
+      PROD_PANEL_URL: ${{ vars.PROD_PANEL_URL || 'https://panel-production-e4f1ef94.up.railway.app' }}
+    steps:
+      - name: Verificar API y panel en producción
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          api = os.environ["PROD_API_URL"].rstrip("/")
+          panel = os.environ["PROD_PANEL_URL"].rstrip("/")
+
+          with urllib.request.urlopen(f"{api}/ready", timeout=20) as r:
+              assert r.status == 200, f"/ready status={r.status}"
+              data = json.loads(r.read().decode("utf-8"))
+              assert data.get("ok") is True and data.get("base") == "ok" and data.get("redis") == "ok", data
+              print("API /ready OK:", data)
+
+          try:
+              urllib.request.urlopen(f"{api}/docs", timeout=15)
+              raise AssertionError("/docs debe responder 404 en producción")
+          except urllib.error.HTTPError as e:
+              assert e.code == 404, f"/docs status={e.code}"
+              print("API /docs oculto en 404 OK")
+
+          with urllib.request.urlopen(f"{panel}/", timeout=20) as r:
+              assert r.status == 200, f"panel status={r.status}"
+              hsts = r.headers.get("strict-transport-security", "")
+              assert "max-age=" in hsts, f"Falta HSTS en panel: {hsts!r}"
+              print("Panel / OK (HSTS presente)")
+          PY
