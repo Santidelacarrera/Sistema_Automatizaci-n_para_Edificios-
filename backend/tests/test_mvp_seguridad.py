@@ -465,3 +465,14 @@ def test_ciclo2_onboarding_headers_prod_config_y_schemas(client, seed, db, monke
         ResidenteIn(unidad_id=1, nombre="Ana", rut="12.345.678-5", password="        ")
     with pytest.raises(ValidationError):
         ResidentePatch(password="        ")
+
+
+def test_alembic_env_usa_normalizar_database_url():
+    from pathlib import Path
+    from app.db import normalizar_database_url
+
+    assert normalizar_database_url("postgres:///edificios") == "postgresql+psycopg:///edificios"
+    assert normalizar_database_url("postgresql:///edificios") == "postgresql+psycopg:///edificios"
+    env_py = Path(__file__).resolve().parents[1] / "migrations" / "env.py"
+    contenido = env_py.read_text(encoding="utf-8")
+    assert "normalizar_database_url" in contenido

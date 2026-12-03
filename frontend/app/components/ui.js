@@ -5,7 +5,19 @@ import Icono from "./Icono";
 
 export const fh = (iso) => (iso ? new Date(iso).toLocaleString("es-CL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
 export const fd = (iso) => (iso ? new Date(iso).toLocaleDateString("es-CL", { day: "2-digit", month: "short" }) : "");
-export const hoyISO = () => new Date().toISOString().slice(0, 10);
+export const hoyISO = () => {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Santiago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+};
 
 // Carga una lista y expone recargar(); el error queda como texto, no como excepción.
 export function useLista(cargarFn, dep = []) {

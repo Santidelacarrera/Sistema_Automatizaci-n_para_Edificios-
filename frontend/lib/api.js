@@ -379,7 +379,7 @@ function demoClient() {
     { id: 1, unidad_id: u1.id, unidad: u1.numero, transportista: "Chilexpress", remitente: "", descripcion: "Caja mediana", estado: "pendiente", recibida_at: iso(-200), entregada_at: null, retirada_por: "" },
     { id: 2, unidad_id: data.unidades[5].id, unidad: data.unidades[5].numero, transportista: "Mercado Libre", remitente: "", descripcion: "", estado: "pendiente", recibida_at: iso(-90), entregada_at: null, retirada_por: "" },
   ];
-  let avisos = [{ id: 1, unidad_id: data.unidades[6].id, unidad: data.unidades[6].numero, monto: 96000, banco: "Banco Estado", nro_operacion: "OP-448812", fecha_transferencia: new Date().toISOString().slice(0, 10), estado: "pendiente", creado: iso(-60), motivo: "" }];
+  let avisos = [{ id: 1, unidad_id: data.unidades[6].id, unidad: data.unidades[6].numero, monto: 96000, banco: "Banco Estado", nro_operacion: "OP-448812", fecha_transferencia: new Date(ahora - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), estado: "pendiente", creado: iso(-60), motivo: "" }];
   const comunidad = {
     miDepto: async (uid) => { const u1 = data.unidades.find((x) => x.id === uid) || data.unidades[0]; return ({
       unidad: { id: u1.id, numero: u1.numero, codigo_cobro: u1.codigo_cobro, estacionamientos: u1.estacionamientos },

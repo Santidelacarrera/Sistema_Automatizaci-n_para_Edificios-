@@ -6,15 +6,13 @@ from sqlalchemy import engine_from_config, pool
 
 from app import memory_models, models  # noqa: F401  (registra las tablas en Base.metadata)
 from app.config import settings
-from app.db import Base
+from app.db import Base, normalizar_database_url
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-_url_mig = settings.database_url
-if _url_mig.startswith("postgres://"):
-    _url_mig = "postgresql://" + _url_mig[len("postgres://"):]
+_url_mig = normalizar_database_url(settings.database_url)
 config.set_main_option("sqlalchemy.url", _url_mig.replace("%", "%%"))
 target_metadata = Base.metadata
 

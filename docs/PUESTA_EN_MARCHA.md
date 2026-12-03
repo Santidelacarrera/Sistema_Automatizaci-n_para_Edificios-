@@ -223,6 +223,24 @@ docker compose run --rm -v "$PWD/datos:/datos:ro" api python scripts/importar_cs
 Comprobar que el sistema está sano: `curl https://TU-DOMINIO/ready` responde `{"ok": true, ...}` cuando la base y Redis contestan
 (`/health` sólo dice que el proceso está vivo).
 
+### 8.1 Despliegue gestionado en Railway
+
+Si despliega en Railway con los Dockerfiles de `/backend` y `/frontend`, mantenga estos parámetros para los 6 servicios (`Postgres`, `Redis`, `api`, `worker`, `beat` y `panel`):
+
+- **Base de datos y broker**: agregue los servicios gestionados `Postgres` y `Redis`. Asegure que `DATABASE_URL` use esquema `postgresql+psycopg://` (tanto `app/db.py` como `migrations/env.py` normalizan `postgres://` y `postgresql://` automáticamente a `postgresql+psycopg://`) y `REDIS_URL=${{Redis.REDIS_URL}}`.
+- **Puertos dinámicos (`PORT`)**: Railway inyecta `PORT` en runtime (típicamente `8080`); configure los dominios públicos de `api` y `panel` al mismo `targetPort` y use `--port ${PORT:-8000}` en `api`.
+- **Celery (`worker` y `beat`)**: el punto de entrada de la aplicación Celery es `app.tasks.celery`:
+  - `worker`: `celery -A app.tasks.celery worker --loglevel=info --concurrency=2`
+  - `beat`: `celery -A app.tasks.celery beat --loglevel=info -s /tmp/celerybeat-schedule`
+- **Build del panel**: defina `NEXT_PUBLIC_API_URL=https://<dominio-api>` antes del build de Docker en `panel`, y configure `CORS_ORIGINS=https://<dominio-panel>` y `PAYMENT_RETURN_URL=https://<dominio-panel>/mi-depto` en `api`, `worker` y `beat`.
+- **Carga inicial única (nómina y superadmin)**: tras el primer arranque exitoso (`alembic upgrade head` automático en `api`), cargue el primer edificio y el superadmin mediante `railway run` o una sesión contra la base de producción:
+
+```bash
+python scripts/seed.py --archivo ../datos/edificio_a.yaml
+python scripts/importar_csv.py --edificio edificio_a ../datos/departamentos.csv
+python scripts/crear_superadmin.py --edificio edificio_a --unidad 101 --nombre "Soporte" --rut 11.111.111-1 --email soporte@empresa.cl
+```
+
 ### Respaldos
 
 Funcionan con la base que use (Supabase o PostgreSQL propio). Necesita `pg_dump` (paquete `postgresql-client`) en la máquina que los corre.

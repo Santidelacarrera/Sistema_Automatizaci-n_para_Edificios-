@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
-import { Estado, fh } from "./ui";
+import { Estado, fh, hoyISO } from "./ui";
 import Dispositivos from "./Dispositivos";
 import {
   SeccionAdjuntosIncidencia,
@@ -447,7 +447,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
       </section>
       <section className="gestion-card"><h3>Presupuesto por rubro</h3>
         <form className="fila-form" onSubmit={enviar("/contabilidad/presupuestos", (d) => ({ ...d, monto_presupuestado: Number(d.monto_presupuestado) }))}>
-          <label>Período (AAAA-MM)<input name="periodo" pattern="\d{4}-(0[1-9]|1[0-2])" title="Formato AAAA-MM" defaultValue={new Date().toISOString().slice(0, 7)} required /></label>
+          <label>Período (AAAA-MM)<input name="periodo" pattern="\d{4}-(0[1-9]|1[0-2])" title="Formato AAAA-MM" defaultValue={hoyISO().slice(0, 7)} required /></label>
           <label>Rubro<input name="categoria" defaultValue="mantenimiento" required /></label>
           <label>Presupuesto (CLP)<input name="monto_presupuestado" type="number" min="0" required /></label>
           <button className="btn" disabled={busy}>Guardar presupuesto</button>
