@@ -77,6 +77,10 @@ class Unidad(Base):
 
 class Residente(Base):
     __tablename__ = "residentes"
+    __table_args__ = (
+        Index("ix_residentes_edificio_unidad", "edificio_id", "unidad_id"),
+        Index("ix_residentes_edificio_email", "edificio_id", "email"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     unidad_id: Mapped[int] = mapped_column(ForeignKey("unidades.id"))
@@ -93,7 +97,11 @@ class Residente(Base):
 
 class Tag(Base):
     __tablename__ = "tags"
-    __table_args__ = (UniqueConstraint("edificio_id", "uid"),)
+    __table_args__ = (
+        UniqueConstraint("edificio_id", "uid"),
+        Index("ix_tags_uid", "uid", unique=True),
+        Index("ix_tags_unidad_tipo_estado", "unidad_id", "tipo", "estado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     unidad_id: Mapped[int] = mapped_column(ForeignKey("unidades.id"))
@@ -133,7 +141,13 @@ class Visita(Base):
     usos: Mapped[int] = mapped_column(Integer, default=0)
     estado: Mapped[EstadoVisita] = mapped_column(Enum(EstadoVisita), default=EstadoVisita.reservada)
     llegada_at: Mapped[datetime | None] = mapped_column(DateTime)
-    __table_args__ = (Index("ix_visitas_ventana", "edificio_id", "desde", "hasta"),)
+    __table_args__ = (
+        Index("ix_visitas_ventana", "edificio_id", "desde", "hasta"),
+        Index("ix_visitas_no_show", "estado", "desde"),
+        Index("ix_visitas_edificio_estado_hasta", "edificio_id", "estado", "hasta"),
+        Index("ix_visitas_edificio_patente", "edificio_id", "patente"),
+        Index("ix_visitas_unidad_id", "unidad_id"),
+    )
 
 
 class Regla(Base):
@@ -159,6 +173,11 @@ class EspacioComun(Base):
 
 class ReservaEspacio(Base):
     __tablename__ = "reservas_espacio"
+    __table_args__ = (
+        Index("ix_reservas_espacio_slot", "espacio_id", "estado", "desde", "hasta"),
+        Index("ix_reservas_espacio_unidad_espacio_desde", "unidad_id", "espacio_id", "desde"),
+        Index("ix_reservas_espacio_edificio_hasta", "edificio_id", "hasta"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     espacio_id: Mapped[int] = mapped_column(ForeignKey("espacios_comunes.id"))
@@ -175,6 +194,11 @@ class ReservaEspacio(Base):
 class Cargo(Base):
     """Cargo de gasto común (o multa/reserva) por unidad y periodo."""
     __tablename__ = "cargos"
+    __table_args__ = (
+        Index("ix_cargos_edificio_saldo_venc", "edificio_id", "saldo", "vencimiento"),
+        Index("ix_cargos_edificio_periodo", "edificio_id", "periodo"),
+        Index("ix_cargos_unidad_saldo_periodo", "unidad_id", "saldo", "periodo"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     unidad_id: Mapped[int] = mapped_column(ForeignKey("unidades.id"), index=True)
@@ -210,7 +234,11 @@ class Pago(Base):
     excedente: Mapped[float] = mapped_column(Numeric(14, 2), default=0, server_default="0")
     revertido: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     duplicado_de_id: Mapped[int | None] = mapped_column(ForeignKey("pagos.id"))
-    __table_args__ = (UniqueConstraint("edificio_id", "ref_banco"),)
+    __table_args__ = (
+        UniqueConstraint("edificio_id", "ref_banco"),
+        Index("ix_pagos_edificio_unidad_id", "edificio_id", "unidad_id", "id"),
+        Index("ix_pagos_edificio_fecha", "edificio_id", "fecha"),
+    )
 
 
 class AplicacionPago(Base):
@@ -226,6 +254,11 @@ class AplicacionPago(Base):
 class Evento(Base):
     """Bitácora de eventos (auditoría + bus)."""
     __tablename__ = "eventos"
+    __table_args__ = (
+        Index("ix_eventos_edificio_id_pk", "edificio_id", "id"),
+        Index("ix_eventos_edificio_tipo_id", "edificio_id", "tipo", "id"),
+        Index("ix_eventos_creado", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(String(40), index=True)
     tipo: Mapped[str] = mapped_column(String(60), index=True)
@@ -235,6 +268,11 @@ class Evento(Base):
 
 class AccesoLog(Base):
     __tablename__ = "accesos_log"
+    __table_args__ = (
+        Index("ix_accesos_log_antirrebote", "edificio_id", "punto", "token", "creado"),
+        Index("ix_accesos_log_edificio_id_pk", "edificio_id", "id"),
+        Index("ix_accesos_log_creado", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(String(40), index=True)
     token: Mapped[str] = mapped_column(String(80))  # valor canónico de la credencial
@@ -248,6 +286,10 @@ class AccesoLog(Base):
 class LecturaPendiente(Base):
     """Lectura de sticker o de patente esperando su par (modo sticker_y_patente). Expira con la ventana."""
     __tablename__ = "lecturas_pendientes"
+    __table_args__ = (
+        Index("ix_lecturas_pendientes_edificio_creado", "edificio_id", "creado"),
+        Index("ix_lecturas_pendientes_creado", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(String(40), index=True)
     punto: Mapped[str] = mapped_column(String(40))
@@ -274,6 +316,10 @@ class Vehiculo(Base):
 class IntentoLogin(Base):
     """Intentos de inicio de sesión: base del bloqueo temporal por fuerza bruta."""
     __tablename__ = "intentos_login"
+    __table_args__ = (
+        Index("ix_intentos_login_clave_exitoso_creado", "clave", "exitoso", "creado"),
+        Index("ix_intentos_login_ip_exitoso_creado", "ip", "exitoso", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     clave: Mapped[str] = mapped_column(String(220), index=True)  # "edificio|correo" en minúsculas
     ip: Mapped[str] = mapped_column(String(64), default="", index=True)

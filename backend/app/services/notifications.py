@@ -14,31 +14,42 @@ from . import email, push_sms, whatsapp
 def notificar(db, edificio_id, residentes, titulo, texto, clave=None, externos=True):
     clave = str(clave or uuid4())[:120]
     titulo_limpio = str(titulo or "")[:160]
-    total = 0
-    for r in residentes:
-        if not r or not r.activo or r.edificio_id != edificio_id:
-            continue
+    activos = [r for r in residentes if r and r.activo and r.edificio_id == edificio_id]
+    if not activos:
+        return 0
+    rids = [r.id for r in activos]
+    con_push: set[int] = set()
+    if externos and push_sms.push_configurado():
+        con_push = set(db.scalars(select(SuscripcionPush.residente_id).where(
+            SuscripcionPush.edificio_id == edificio_id, SuscripcionPush.residente_id.in_(rids))))
+    existentes = set(db.execute(select(Notificacion.residente_id, Notificacion.canal).where(
+        Notificacion.clave == clave, Notificacion.residente_id.in_(rids))).all())
+    email_ok = externos and email.configurado()
+    wa_ok = externos and whatsapp.configurado()
+    sms_ok = externos and push_sms.sms_configurado()
+    nuevas = []
+    for r in activos:
         canales = ["app"]
-        if externos and r.email and email.configurado():
+        if email_ok and r.email:
             canales.append("email")
-        if externos and r.telefono and whatsapp.configurado():
+        if wa_ok and r.telefono:
             canales.append("whatsapp")
-        if externos and r.telefono and push_sms.sms_configurado():
+        if sms_ok and r.telefono:
             canales.append("sms")
-        if externos and push_sms.push_configurado():
-            tiene_push = db.scalar(select(SuscripcionPush.id).where(
-                SuscripcionPush.edificio_id == edificio_id, SuscripcionPush.residente_id == r.id).limit(1))
-            if tiene_push:
-                canales.append("push")
+        if r.id in con_push:
+            canales.append("push")
         for canal in canales:
-            if db.scalar(select(Notificacion.id).where(Notificacion.residente_id == r.id,
-                                                        Notificacion.clave == clave, Notificacion.canal == canal)):
+            if (r.id, canal) in existentes:
                 continue
-            db.add(Notificacion(edificio_id=edificio_id, residente_id=r.id, clave=clave, canal=canal,
-                                titulo=titulo_limpio, texto=texto, estado="disponible" if canal == "app" else "pendiente"))
-            total += 1
+            existentes.add((r.id, canal))
+            nuevas.append(Notificacion(
+                edificio_id=edificio_id, residente_id=r.id, clave=clave, canal=canal,
+                titulo=titulo_limpio, texto=texto, estado="disponible" if canal == "app" else "pendiente",
+            ))
+    if nuevas:
+        db.add_all(nuevas)
         db.flush()
-    return total
+    return len(nuevas)
 
 
 def administradores(db, edificio_id):
@@ -133,8 +144,18 @@ def procesar_desacoplado(session_factory, limite=50):
         filas = db.scalars(select(Notificacion).where(
             Notificacion.estado.in_(["pendiente", "reintento"]), Notificacion.proximo_intento <= ahora)
             .order_by(Notificacion.id).limit(limite).with_for_update(skip_locked=True)).all()
+        if filas:
+            res_map = {r.id: r for r in db.scalars(select(Residente).where(Residente.id.in_({n.residente_id for n in filas})))}
+            ed_map = {e.id: e for e in db.scalars(select(Edificio).where(Edificio.id.in_({n.edificio_id for n in filas})))}
+            push_rids = {n.residente_id for n in filas if n.canal == "push"}
+            push_map: dict[tuple[str, int], list[str]] = {}
+            if push_rids:
+                for sp in db.scalars(select(SuscripcionPush).where(SuscripcionPush.residente_id.in_(push_rids))):
+                    push_map.setdefault((sp.edificio_id, sp.residente_id), []).append(sp.endpoint)
+        else:
+            res_map, ed_map, push_map = {}, {}, {}
         for n in filas:
-            r, ed = db.get(Residente, n.residente_id), db.get(Edificio, n.edificio_id)
+            r, ed = res_map.get(n.residente_id), ed_map.get(n.edificio_id)
             if not r or not r.activo or r.edificio_id != n.edificio_id or not ed or not ed.activo:
                 n.estado = "cancelado"
                 resultado["cancelados"] += 1
@@ -142,10 +163,7 @@ def procesar_desacoplado(session_factory, limite=50):
             n.estado = "enviando"
             n.intentos += 1
             n.proximo_intento = ahora + timedelta(minutes=5)
-            endpoints = []
-            if n.canal == "push":
-                endpoints = list(db.scalars(select(SuscripcionPush.endpoint).where(
-                    SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all())
+            endpoints = push_map.get((n.edificio_id, r.id), []) if n.canal == "push" else []
             trabajos.append((n.id, n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints, n.intentos))
         db.commit()
 
@@ -166,7 +184,12 @@ def procesar_desacoplado(session_factory, limite=50):
         except Exception:
             transitorio = True
         with session_factory() as db:
-            n = db.get(Notificacion, nid)
+            # Verifica que nadie reclamó este envío tras expirar el lease mientras hacíamos I/O.
+            n = db.scalar(select(Notificacion).where(
+                Notificacion.id == nid,
+                Notificacion.estado == "enviando",
+                Notificacion.intentos == intento_actual,
+            ).with_for_update())
             if not n:
                 continue
             if sin_destino:

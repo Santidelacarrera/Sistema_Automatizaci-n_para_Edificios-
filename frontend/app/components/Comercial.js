@@ -4,7 +4,7 @@ import { clp, operarGlobal } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
 import { Estado, fh } from "./ui";
 
-export default function Comercial({ sess, edificios }) {
+export default function Comercial({ sess, edificios, onEdificiosChange }) {
   const [datos, setDatos] = useState(null), [msg, setMsg] = useState(null), [busy, setBusy] = useState(false);
   const [tab, setTab] = useState("contratos"), [ticket, setTicket] = useState(null), [onbRes, setOnbRes] = useState(null);
   const req = (m, p, b) => operarGlobal(sess, m, p, b);
@@ -98,8 +98,9 @@ export default function Comercial({ sess, edificios }) {
               unidades,
             });
             setOnbRes(r);
+            await onEdificiosChange?.();
           })}>
-            <label>Identificador de edificio<input name="edificio_id" pattern="[a-z0-9_-]{2,40}" placeholder="torre_sur" required /></label>
+            <label>Identificador de edificio<input name="edificio_id" pattern="[a-z0-9][a-z0-9_-]{1,39}" placeholder="torre_sur" required /></label>
             <label>Nombre del edificio<input name="nombre" minLength={2} maxLength={120} required /></label>
             <label>Nombre del administrador<input name="admin_nombre" minLength={2} maxLength={120} defaultValue="Administrador" required /></label>
             <label>RUT administrador (opcional)<input name="admin_rut" maxLength={20} placeholder="11.111.111-1" /></label>
@@ -145,7 +146,7 @@ export default function Comercial({ sess, edificios }) {
         {datos.soporte.length === 0 && <p className="vacio">No hay solicitudes de soporte.</p>}
         <ul className="items">{datos.soporte.map((t) => <li key={t.id}><button type="button" className="mini" disabled={busy} onClick={() => ver(async () => setTicket(await req("GET", `/edificios/${t.edificio_id}/soporte/${t.id}`)))}>{t.titulo}</button> · {t.edificio_id} · {t.estado}</li>)}</ul>
         {ticket && <section className="gestion-card"><h3>{ticket.titulo}</h3><ul className="items">{ticket.mensajes.map((m) => <li key={m.id}>{m.texto}</li>)}</ul>
-          <form className="gestion-form" onSubmit={form(async (d) => { await req("POST", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}/mensajes`, d); setTicket(await req("GET", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}`)); })}>
+          <form key={`${ticket.id}-${ticket.estado}`} className="gestion-form" onSubmit={form(async (d) => { await req("POST", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}/mensajes`, d); setTicket(await req("GET", `/edificios/${ticket.edificio_id}/soporte/${ticket.id}`)); })}>
             <label>Respuesta de soporte<textarea name="texto" minLength={3} maxLength={6000} required /></label><label>Estado de atención<select name="estado" defaultValue={ticket.estado}><option value="abierto">Abierto</option><option value="en_progreso">En progreso</option><option value="resuelto">Resuelto</option></select></label>
             <button className="btn" disabled={busy}>Enviar respuesta</button></form></section>}
       </>}

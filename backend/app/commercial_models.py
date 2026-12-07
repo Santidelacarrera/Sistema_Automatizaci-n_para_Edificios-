@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import utcnow
@@ -42,7 +42,16 @@ class Suscripcion(Base):
 
 class CobroSaaS(Base):
     __tablename__ = "cobros_saas"
-    __table_args__ = (UniqueConstraint("edificio_id", "periodo"),)
+    __table_args__ = (
+        Index(
+            "uq_cobros_saas_edificio_periodo_activo",
+            "edificio_id",
+            "periodo",
+            unique=True,
+            postgresql_where=text("estado <> 'anulado'"),
+            sqlite_where=text("estado != 'anulado'"),
+        ),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     cliente_id: Mapped[int] = mapped_column(ForeignKey("clientes_saas.id"))

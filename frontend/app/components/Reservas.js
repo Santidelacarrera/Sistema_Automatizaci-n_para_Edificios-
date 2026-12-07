@@ -2,21 +2,31 @@ import { useEffect, useMemo, useState } from "react";
 import { mensajeError } from "../../lib/validar";
 
 const pad = (n) => String(n).padStart(2, "0");
-// Valor para <input type="datetime-local"> en hora local del navegador.
-const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+// Valor para <input type="datetime-local"> en horario de America/Santiago.
+const santiagoISO = (d) => {
+  try {
+    return new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "America/Santiago", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(d).replace(" ", "T");
+  } catch {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+};
+const local = (d) => santiagoISO(d);
 const proximaHora = (masHoras = 1) => { const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + masHoras); return d; };
-const fmt = (iso) => new Date(iso).toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" });
+const fmt = (iso) => new Date(iso).toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short", hour12: false });
 
 function Aviso({ msg }) {
-  return msg ? <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p> : null;
+  return msg ? <p role="status" aria-live={msg.ok ? "polite" : "assertive"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p> : null;
 }
 function Campo({ id, label, error, ayuda, children }) {
   return (
     <div className="campo">
       <label htmlFor={id}>{label}</label>
       {children}
-      {ayuda && !error && <span className="ayuda">{ayuda}</span>}
-      {error && <span className="error-campo">{error}</span>}
+      {ayuda && !error && <span className="ayuda" id={`${id}-ayuda`}>{ayuda}</span>}
+      {error && <span className="error-campo" id={`${id}-error`}>{error}</span>}
     </div>
   );
 }
@@ -29,7 +39,7 @@ function ReservarVisita({ api, data, onChange }) {
   const [busy, setBusy] = useState(false);
   const [qr, setQr] = useState(null); // { url, nombre, depto }
   useEffect(() => () => { if (qr?.url?.startsWith("blob:")) URL.revokeObjectURL(qr.url); }, [qr]);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
 
   const enviar = async (e) => {
     e.preventDefault();
@@ -46,7 +56,7 @@ function ReservarVisita({ api, data, onChange }) {
       const r = await api.reservarVisita({ ...f, unidad_id: Number(f.unidad_id), nombre_visita: f.nombre_visita.trim() });
       const depto = unidades.find((u) => u.id === Number(f.unidad_id))?.numero;
       const nombre = f.nombre_visita.trim();
-      setF({ ...f, nombre_visita: "", patente: "" });
+      setF((prev) => ({ ...prev, nombre_visita: "", patente: "" }));
       onChange();
       try {
         const url = await api.qrVisita(r.id);
@@ -64,17 +74,17 @@ function ReservarVisita({ api, data, onChange }) {
       <h3 id="rv-titulo">Reservar una visita</h3>
       <div className="grid-form">
         <Campo id="rv-depto" label="Departamento" error={err.unidad_id}>
-          <select id="rv-depto" value={f.unidad_id} onChange={set("unidad_id")} aria-invalid={!!err.unidad_id}>
+          <select id="rv-depto" value={f.unidad_id} onChange={set("unidad_id")} aria-invalid={!!err.unidad_id} aria-describedby={err.unidad_id ? "rv-depto-error" : undefined}>
             <option value="">Elegir…</option>{unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
           </select>
         </Campo>
         <Campo id="rv-nombre" label="Nombre de la visita" error={err.nombre_visita}>
-          <input id="rv-nombre" value={f.nombre_visita} onChange={set("nombre_visita")} maxLength={120} aria-invalid={!!err.nombre_visita} />
+          <input id="rv-nombre" value={f.nombre_visita} onChange={set("nombre_visita")} maxLength={120} aria-invalid={!!err.nombre_visita} aria-describedby={err.nombre_visita ? "rv-nombre-error" : undefined} />
         </Campo>
         <Campo id="rv-llega" label="Llega"><input id="rv-llega" type="datetime-local" value={f.desde} onChange={set("desde")} /></Campo>
-        <Campo id="rv-sale" label="Se va" error={err.hasta}><input id="rv-sale" type="datetime-local" value={f.hasta} onChange={set("hasta")} aria-invalid={!!err.hasta} /></Campo>
+        <Campo id="rv-sale" label="Se va" error={err.hasta}><input id="rv-sale" type="datetime-local" value={f.hasta} onChange={set("hasta")} aria-invalid={!!err.hasta} aria-describedby={err.hasta ? "rv-sale-error" : undefined} /></Campo>
         <Campo id="rv-pat" label="Patente (opcional)" error={err.patente} ayuda="Con patente, el lector de la cámara abre sin mostrar el QR.">
-          <input id="rv-pat" value={f.patente} onChange={(e) => setF({ ...f, patente: e.target.value.toUpperCase() })} maxLength={8} aria-invalid={!!err.patente} autoComplete="off" />
+          <input id="rv-pat" value={f.patente} onChange={(e) => setF((prev) => ({ ...prev, patente: e.target.value.toUpperCase() }))} maxLength={8} aria-invalid={!!err.patente} aria-describedby={err.patente ? "rv-pat-error" : "rv-pat-ayuda"} autoComplete="off" />
         </Campo>
         <label className="chk"><input type="checkbox" checked={f.usa_estacionamiento} onChange={set("usa_estacionamiento")} />Usa estacionamiento de visitas</label>
       </div>
@@ -96,7 +106,7 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
   const [err, setErr] = useState({});
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
   const enviar = async (e) => {
     e.preventDefault();
@@ -111,6 +121,7 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
     try {
       const r = await api.reservarEspacio({ espacio_id: Number(f.espacio_id), unidad_id: Number(f.unidad_id), desde: f.desde, hasta: f.hasta });
       setMsg({ ok: true, t: r.tarifa > 0 ? `Reserva confirmada. Se cargó la tarifa de $${Number(r.tarifa).toLocaleString("es-CL")} a la cuenta del departamento.` : "Reserva confirmada." });
+      setF((prev) => ({ ...prev, desde: local(proximaHora(24)), hasta: local(proximaHora(28)) }));
       onGuardado();
     } catch (x2) {
       const d = x2.detail;
@@ -126,17 +137,17 @@ function ReservarEspacio({ api, data, espacios, onGuardado }) {
         <>
           <div className="grid-form">
             <Campo id="re-esp" label="Espacio" error={err.espacio_id}>
-              <select id="re-esp" value={f.espacio_id} onChange={set("espacio_id")} aria-invalid={!!err.espacio_id}>
+              <select id="re-esp" value={f.espacio_id} onChange={set("espacio_id")} aria-invalid={!!err.espacio_id} aria-describedby={err.espacio_id ? "re-esp-error" : undefined}>
                 <option value="">Elegir…</option>{espacios.map((e) => <option key={e.id} value={e.id}>{e.nombre}{e.tarifa > 0 ? ` ($${Number(e.tarifa).toLocaleString("es-CL")})` : ""}</option>)}
               </select>
             </Campo>
             <Campo id="re-depto" label="Departamento" error={err.unidad_id}>
-              <select id="re-depto" value={f.unidad_id} onChange={set("unidad_id")} aria-invalid={!!err.unidad_id}>
+              <select id="re-depto" value={f.unidad_id} onChange={set("unidad_id")} aria-invalid={!!err.unidad_id} aria-describedby={err.unidad_id ? "re-depto-error" : undefined}>
                 <option value="">Elegir…</option>{unidades.map((u) => <option key={u.id} value={u.id}>{u.numero}</option>)}
               </select>
             </Campo>
             <Campo id="re-ini" label="Desde"><input id="re-ini" type="datetime-local" value={f.desde} onChange={set("desde")} /></Campo>
-            <Campo id="re-fin" label="Hasta" error={err.hasta}><input id="re-fin" type="datetime-local" value={f.hasta} onChange={set("hasta")} aria-invalid={!!err.hasta} /></Campo>
+            <Campo id="re-fin" label="Hasta" error={err.hasta}><input id="re-fin" type="datetime-local" value={f.hasta} onChange={set("hasta")} aria-invalid={!!err.hasta} aria-describedby={err.hasta ? "re-fin-error" : undefined} /></Campo>
           </div>
           <p className="ayuda">Se aplican las reglas del edificio: horario, máximo por mes, morosidad y anticipación.</p>
           <div className="acciones"><button className="btn" disabled={busy}>Reservar espacio</button></div>
@@ -222,10 +233,10 @@ function ListaReservas({ reservas, api, onCambio }) {
               )}
               {["confirmada", "aprobada"].includes(r.estado) && (
                 <>
-                  {new Date(r.hasta) > new Date() && (
+                  {String(r.hasta).slice(0, 16) > santiagoISO(new Date()) && (
                     confirmar === r.id
-                      ? <span className="confirma">¿Cancelar? <button type="button" className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button type="button" className="mini neutro" onClick={() => setConfirmar(null)}>No</button></span>
-                      : <button type="button" className="mini" onClick={() => { setConfirmar(r.id); setGarantiaId(null); setPenalId(null); }} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
+                      ? <span className="confirma">¿Cancelar? <button type="button" className="mini" disabled={busy} onClick={() => cancelar(r.id)}>Sí, cancelar</button> <button type="button" className="mini neutro" disabled={busy} onClick={() => setConfirmar(null)}>No</button></span>
+                      : <button type="button" className="mini" disabled={busy} onClick={() => { setConfirmar(r.id); setGarantiaId(null); setPenalId(null); }} aria-label={`Cancelar reserva de ${r.espacio} del departamento ${r.unidad}`}>Cancelar</button>
                   )}
                   {api.operar && (
                     <>{" "}

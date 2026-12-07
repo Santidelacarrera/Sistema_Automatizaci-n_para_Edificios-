@@ -104,7 +104,8 @@ def _post_http(url, data, headers, timeout_s):
         return urequests.post(url, data=data, headers=headers, timeout=timeout_s)
     except TypeError:
         import socket
-        socket.setdefaulttimeout(timeout_s)
+        if hasattr(socket, "setdefaulttimeout"):
+            socket.setdefaulttimeout(timeout_s)
         return urequests.post(url, data=data, headers=headers)
 
 

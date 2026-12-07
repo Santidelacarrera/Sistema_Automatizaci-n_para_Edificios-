@@ -86,7 +86,7 @@ export default function Cobranza({ cob, api, onChange }) {
         </>
       )}
       {msg && (
-        <div role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>
+        <div role="status" aria-live={msg.ok ? "polite" : "assertive"} className={`aviso ${msg.ok ? "ok" : "err"}`}>
           <p>{msg.t}</p>
           {msg.lineas?.length > 0 && <ul>{msg.lineas.map((l) => <li key={l}>{l}</li>)}</ul>}
         </div>

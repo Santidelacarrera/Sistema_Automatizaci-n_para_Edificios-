@@ -230,7 +230,9 @@ def _quincho(db, aforo=10):
 
 
 def _reservar(client, h, eid, asistentes, horas=30):
-    d = (utcnow() + timedelta(hours=horas)).replace(minute=0, second=0, microsecond=0)
+    d = (utcnow() + timedelta(days=2)).replace(hour=14, minute=0, second=0, microsecond=0)
+    if horas != 30:
+        d = (utcnow() + timedelta(hours=horas)).replace(minute=0, second=0, microsecond=0)
     return client.post(f"{A}/reservas-espacio", headers=h, json={
         "espacio_id": eid, "desde": d.isoformat(), "hasta": (d + timedelta(hours=2)).isoformat(),
         "asistentes": asistentes}), d

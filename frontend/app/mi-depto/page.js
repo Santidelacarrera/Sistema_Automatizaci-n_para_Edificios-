@@ -7,7 +7,8 @@ export default function RetornoPasarela() {
   const [estado, setEstado] = useState({ cargando: true, ok: false, texto: "Confirmando pago…" });
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("fachada_tema");
+    let saved = null;
+    try { saved = window.localStorage.getItem("fachada_tema"); } catch {}
     document.documentElement.setAttribute("data-theme", saved === "oscuro" ? "dark" : "light");
     const params = new URLSearchParams(window.location.search);
     const limpiar = (v) => (v && v !== "null" && v !== "undefined" ? v.trim() : "");

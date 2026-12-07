@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { erroresRegla, erroresResidente, mensajeError } from "../../lib/validar";
 
 import AjustesAcceso from "./AjustesAcceso";
@@ -18,7 +18,7 @@ const VACIO_RESIDENTE = { nombre: "", rut: "", email: "", telefono: "", unidad_i
 // Mensaje de estado común a las tres secciones.
 function Aviso({ msg }) {
   if (!msg) return null;
-  return <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>;
+  return <p role="status" aria-live={msg.ok ? "polite" : "assertive"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>;
 }
 
 // Campo con su error debajo (el error también va en aria-describedby para lectores de pantalla).
@@ -33,7 +33,7 @@ function Campo({ id, label, error, children, ayuda }) {
   );
 }
 
-function Residentes({ api, data }) {
+function Residentes({ api, data, onChange }) {
   const [lista, setLista] = useState(null);
   const [form, setForm] = useState(VACIO_RESIDENTE);
   const [editando, setEditando] = useState(null); // id del residente en edición
@@ -51,6 +51,22 @@ function Residentes({ api, data }) {
   const [confirmarAnon, setConfirmarAnon] = useState(null);
   const [resetMfaTarget, setResetMfaTarget] = useState(null);
   const [adminPassMfa, setAdminPassMfa] = useState("");
+  const mfaDialogRef = useRef(null);
+  const anonDialogRef = useRef(null);
+  useEffect(() => {
+    if (!resetMfaTarget) return undefined;
+    mfaDialogRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") { setResetMfaTarget(null); setAdminPassMfa(""); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [resetMfaTarget]);
+  useEffect(() => {
+    if (!confirmarAnon) return undefined;
+    anonDialogRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") setConfirmarAnon(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmarAnon]);
   const ejecutarResetMfa = async (e) => {
     e.preventDefault(); if (busy || !resetMfaTarget || !adminPassMfa) return;
     setBusy(true); setMsg(null);
@@ -81,13 +97,13 @@ function Residentes({ api, data }) {
     try {
       await api.operar("POST", `/residentes/${r.id}/anonimizar`, {});
       setConfirmarAnon(null); setMsg({ ok: true, t: `Cuenta de ${r.nombre} anonimizada de forma irreversible.` });
-      await cargar();
+      await cargar(); await onChange?.();
     } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
   const limpiar = () => { setEditando(null); setForm(VACIO_RESIDENTE); setErrores({}); };
   const nuevo = () => { limpiar(); setMsg(null); };
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
+  const set = (k) => (e) => setForm((prev) => ({ ...prev, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
 
   const guardar = async (e) => {
     e.preventDefault();
@@ -104,7 +120,7 @@ function Residentes({ api, data }) {
       if (editando) await api.editarResidente(editando, cuerpo);
       else await api.crearResidente(cuerpo);
       setMsg({ ok: true, t: editando ? "Residente actualizado." : "Residente creado. Ya puede entrar con su correo y contraseña." });
-      limpiar(); await cargar();  // no se borra el mensaje de éxito
+      limpiar(); await cargar(); await onChange?.();  // no se borra el mensaje de éxito
     } catch (x) {
       setMsg({ ok: false, t: mensajeError(x) });
     } finally {
@@ -123,7 +139,7 @@ function Residentes({ api, data }) {
             <tr key={r.id} className={r.activo ? "" : "inactivo"}>
               <td>{r.nombre}</td><td>{r.rut}</td><td className="n">{r.unidad}</td>
               <td>{ROLES[r.rol] || r.rol}</td><td>{r.activo ? "Activo" : "Dado de baja"}</td>
-              <td><button type="button" className="mini" onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>
+              <td>{r.rol !== "superadmin" && <button type="button" className="mini" disabled={busy} onClick={() => editar(r)} aria-label={`Editar a ${r.nombre}`}>Editar</button>}
                 {api.operar && <button type="button" className="mini" disabled={busy} onClick={() => exportarDatos(r)}>Exportar datos</button>}
                 {api.operar && r.activo && r.rol !== "superadmin" && (
                   <button type="button" className="mini" disabled={busy} onClick={() => { setResetMfaTarget(r); setAdminPassMfa(""); }}>Resetear MFA</button>
@@ -135,7 +151,7 @@ function Residentes({ api, data }) {
         </table>
       )}
       {resetMfaTarget && (
-        <form className="aviso" role="dialog" aria-label="Confirmar reseteo de MFA" onSubmit={ejecutarResetMfa}
+        <form ref={mfaDialogRef} tabIndex={-1} className="aviso" role="dialog" aria-label="Confirmar reseteo de MFA" onSubmit={ejecutarResetMfa}
           onKeyDown={(e) => { if (e.key === "Escape") { setResetMfaTarget(null); setAdminPassMfa(""); } }}>
           <p>Resetear segundo factor (TOTP) de <b>{resetMfaTarget.nombre}</b>. Su sesión actual quedará cerrada.</p>
           <label>Tu contraseña de administrador
@@ -146,7 +162,7 @@ function Residentes({ api, data }) {
         </form>
       )}
       {confirmarAnon && (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar anonimización"
+        <div ref={anonDialogRef} tabIndex={-1} className="aviso err" role="alertdialog" aria-label="Confirmar anonimización"
           onKeyDown={(e) => { if (e.key === "Escape") setConfirmarAnon(null); }}>
           <p>¿Anonimizar definitivamente a <b>{confirmarAnon.nombre}</b>? Se borrarán sus datos identificables y perderá el acceso. Esta acción no se puede deshacer.</p>
           <button type="button" className="btn peligro" disabled={busy} onClick={() => ejecutarAnonimizar(confirmarAnon)}>Confirmar anonimización</button>{" "}
@@ -191,7 +207,7 @@ function Residentes({ api, data }) {
   );
 }
 
-function Tags({ api, data }) {
+function Tags({ api, data, onChange }) {
   const [lista, setLista] = useState(null);
   const [form, setForm] = useState({ unidad_id: "", uid: "", tipo: "vehicular", residente_id: "" });
   const [errores, setErrores] = useState({});
@@ -213,11 +229,11 @@ function Tags({ api, data }) {
     const uid = form.uid.trim();
     if (!form.unidad_id) err.unidad_id = "Elige el departamento.";
     const hexPar = /^[0-9A-Fa-f]+$/.test(uid) && uid.length % 2 === 0;
-    const epcOk = form.tipo === "vehicular" && ((hexPar && uid.length >= 8 && uid.length <= 24) || /^W(26|34):\d+:\d+$/i.test(uid));
+    const epcOk = form.tipo === "vehicular" && hexPar && uid.length >= 12 && uid.length <= 24;
     const rfidOk = form.tipo === "peatonal" && hexPar && uid.length >= 8 && uid.length <= 20;
     if (!epcOk && !rfidOk) {
       err.uid = form.tipo === "vehicular"
-        ? "El UID tiene entre 8 y 20 caracteres hexadecimales (hasta 24 en EPC-96 vehicular) o formato W26/W34."
+        ? "El UID vehicular requiere entre 12 y 24 caracteres hexadecimales pares (o entre 8 y 20 si es peatonal)."
         : "El UID tiene entre 8 y 20 caracteres hexadecimales pares (0-9, A-F). Búscalo en el llavero o en el lector.";
     }
     setErrores(err);
@@ -226,14 +242,14 @@ function Tags({ api, data }) {
     try {
       await api.crearTag({ unidad_id: Number(form.unidad_id), uid, tipo: form.tipo, residente_id: form.residente_id ? Number(form.residente_id) : null });
       setMsg({ ok: true, t: "Tag registrado." });
-      setForm({ ...form, uid: "", residente_id: "" }); await cargar();
+      setForm((prev) => ({ ...prev, uid: "", residente_id: "" })); await cargar(); await onChange?.();
     } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
   const cambiar = async (t, cambios, texto) => {
     if (busy) return;
     setBusy(true);
-    try { await api.editarTag(t.id, cambios); setMsg({ ok: true, t: texto }); await cargar(); }
+    try { await api.editarTag(t.id, cambios); setMsg({ ok: true, t: texto }); await cargar(); await onChange?.(); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusy(false); }
   };
@@ -432,7 +448,7 @@ function Sistema({ api }) {
   );
 }
 
-export default function Administracion({ api, data }) {
+export default function Administracion({ api, data, onChange }) {
   const [seccion, setSeccion] = useState("residentes");
   const secciones = api.operar ? [...SECCIONES, ["sistema", "Sistema"]] : SECCIONES;
   return (
@@ -445,8 +461,8 @@ export default function Administracion({ api, data }) {
         {secciones.map(([k, t]) => (
           <button key={k} type="button" className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>{t}</button>))}
       </nav>
-      {seccion === "residentes" && <Residentes api={api} data={data} />}
-      {seccion === "tags" && <Tags api={api} data={data} />}
+      {seccion === "residentes" && <Residentes api={api} data={data} onChange={onChange} />}
+      {seccion === "tags" && <Tags api={api} data={data} onChange={onChange} />}
       {seccion === "reglas" && <Reglas api={api} />}
       {seccion === "acceso" && <AjustesAcceso api={api} />}
       {seccion === "alcance" && <PruebaAlcance api={api} />}

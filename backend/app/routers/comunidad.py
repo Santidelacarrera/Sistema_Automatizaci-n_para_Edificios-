@@ -504,9 +504,10 @@ def comunicado_por_torre(edificio_id: str, body: dict, user: Admin, db: Session 
     """Envía comunicado segmentado por torre específica (10.03)."""
     from ..services.notifications import notificar
     ed = _ed(db, user, edificio_id)
-    torre = str(body.get("torre", "")).strip()
-    titulo = str(body.get("titulo", "")).strip()
-    cuerpo = str(body.get("cuerpo", "")).strip()
+    raw_t, raw_tit, raw_c = body.get("torre"), body.get("titulo"), body.get("cuerpo")
+    if not all(isinstance(v, str) for v in (raw_t, raw_tit, raw_c)):
+        raise HTTPException(422, "torre, titulo y cuerpo deben ser texto")
+    torre, titulo, cuerpo = raw_t.strip(), raw_tit.strip(), raw_c.strip()
     if not torre or not titulo or not cuerpo:
         raise HTTPException(422, "Se requiere torre, titulo y cuerpo")
     if len(cuerpo) > 4000:
@@ -567,8 +568,8 @@ def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
     decision = str(body.get("decision") or "").strip().lower()
     if decision not in ("aprobada", "rechazada", "confirmada"):
         raise HTTPException(422, "decision debe ser 'aprobada', 'confirmada' o 'rechazada'")
-    if r.estado == "cancelada":
-        raise HTTPException(409, "No se puede resolver una reserva cancelada")
+    if r.estado in ("cancelada", "rechazada"):
+        raise HTTPException(409, f"No se puede resolver una reserva {r.estado}")
     nuevo_estado = "confirmada" if decision in ("aprobada", "confirmada") else "rechazada"
     if r.estado == nuevo_estado:
         raise HTTPException(409, f"La reserva ya se encuentra en estado {nuevo_estado}")
@@ -595,7 +596,7 @@ def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
         if cargo and cargo.saldo == cargo.monto and cargo.saldo > 0:
             cargo.saldo = 0
             cargo.concepto = (cargo.concepto + " (anulada)")[:80]
-        r.cargo_id = None
+            r.cargo_id = None
     r.estado = nuevo_estado
     motivo = str(body.get("motivo") or "").strip()[:160]
     residentes = db.scalars(select(Residente).where(

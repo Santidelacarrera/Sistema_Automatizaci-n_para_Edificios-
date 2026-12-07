@@ -11,6 +11,8 @@ from ...memory_models import (
     AuditoriaConsultaIA,
     FragmentoConocimiento,
     FuenteConocimiento,
+    MemoriaEntidad,
+    SesionMemoria,
 )
 from ...models import Comunicado, Edificio, EspacioComun, Rol, Unidad
 from ...operations_models import Asamblea, Documento, Incidencia, ReglamentoInterno
@@ -40,18 +42,25 @@ def _indexar_fuente(
     texto: str,
     publico_comunidad: bool = True,
     unidad_id: int | None = None,
+    fuentes_cache: dict[tuple[str, int], FuenteConocimiento] | None = None,
 ) -> int:
     limpio = sanitizar_entrada_externa(texto)
     titulo_limpio = sanitizar_entrada_externa(titulo or "")[:200] or "Documento"
-    fuente = db.scalar(select(FuenteConocimiento).where(
-        FuenteConocimiento.edificio_id == edificio_id,
-        FuenteConocimiento.tipo_fuente == tipo_fuente,
-        FuenteConocimiento.referencia_id == referencia_id,
-    ))
+    clave_fuente = (tipo_fuente, referencia_id)
+    if fuentes_cache is not None:
+        fuente = fuentes_cache.get(clave_fuente)
+    else:
+        fuente = db.scalar(select(FuenteConocimiento).where(
+            FuenteConocimiento.edificio_id == edificio_id,
+            FuenteConocimiento.tipo_fuente == tipo_fuente,
+            FuenteConocimiento.referencia_id == referencia_id,
+        ))
     if not limpio.strip():
         if fuente:
             db.query(FragmentoConocimiento).filter(FragmentoConocimiento.fuente_id == fuente.id).delete()
             db.delete(fuente)
+            if fuentes_cache is not None:
+                fuentes_cache.pop(clave_fuente, None)
             db.flush()
         return 0
     h = hashlib.sha256(f"{titulo_limpio}|{publico_comunidad}|{unidad_id}|{limpio}".encode("utf-8")).hexdigest()
@@ -75,6 +84,8 @@ def _indexar_fuente(
             hash_contenido=h,
         )
         db.add(fuente)
+        if fuentes_cache is not None:
+            fuentes_cache[clave_fuente] = fuente
         db.flush()
 
     chunks = chunkear_documento(limpio, titulo=titulo_limpio)
@@ -105,27 +116,39 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
         return {"fuentes": 0, "fragmentos": 0}
     fragmentos_nuevos = 0
     activas: set[tuple[str, int]] = set()
+    fuentes_cache: dict[tuple[str, int], FuenteConocimiento] = {
+        (f.tipo_fuente, f.referencia_id): f
+        for f in db.scalars(select(FuenteConocimiento).where(FuenteConocimiento.edificio_id == edificio_id)).all()
+    }
+    memorias_cache: dict[tuple[str, str], MemoriaEntidad] = {
+        (m.entidad_tipo, m.entidad_clave): m
+        for m in db.scalars(select(MemoriaEntidad).where(MemoriaEntidad.edificio_id == edificio_id)).all()
+    }
 
     for reg in db.scalars(select(ReglamentoInterno).where(ReglamentoInterno.edificio_id == edificio_id, ReglamentoInterno.vigente.is_(True))).all():
         activas.add(("reglamento", reg.id))
-        n = _indexar_fuente(db, edificio_id, "reglamento", reg.id, f"{reg.titulo} v{reg.version}", reg.contenido, publico_comunidad=True)
+        n = _indexar_fuente(db, edificio_id, "reglamento", reg.id, f"{reg.titulo} v{reg.version}", reg.contenido,
+                            publico_comunidad=True, fuentes_cache=fuentes_cache)
         fragmentos_nuevos += n
         upsert_memoria_entidad(
             db, edificio_id, "reglamento", f"reg:{reg.id}",
             {"titulo": reg.titulo, "version": reg.version, "vigente": reg.vigente},
             [f"Reglamento '{reg.titulo}' versión {reg.version} vigente."],
             fuente_ref=f"reglamento:{reg.id}",
+            cache_entidad=memorias_cache, autoflush=False,
         )
 
     for com in db.scalars(select(Comunicado).where(Comunicado.edificio_id == edificio_id).order_by(Comunicado.id.desc()).limit(100)).all():
         activas.add(("comunicado", com.id))
-        fragmentos_nuevos += _indexar_fuente(db, edificio_id, "comunicado", com.id, com.titulo, com.cuerpo, publico_comunidad=True)
+        fragmentos_nuevos += _indexar_fuente(db, edificio_id, "comunicado", com.id, com.titulo, com.cuerpo,
+                                             publico_comunidad=True, fuentes_cache=fuentes_cache)
 
     for doc in db.scalars(select(Documento).where(Documento.edificio_id == edificio_id).order_by(Documento.id.desc()).limit(150)).all():
         activas.add(("documento", doc.id))
         cuerpo_doc = f"Documento categoría {doc.categoria}. Vence: {doc.vence or 'sin vencimiento'}."
         fragmentos_nuevos += _indexar_fuente(
-            db, edificio_id, "documento", doc.id, doc.titulo, cuerpo_doc, publico_comunidad=bool(doc.publico_comunidad),
+            db, edificio_id, "documento", doc.id, doc.titulo, cuerpo_doc,
+            publico_comunidad=bool(doc.publico_comunidad), fuentes_cache=fuentes_cache,
         )
 
     for asamb in db.scalars(select(Asamblea).where(Asamblea.edificio_id == edificio_id).order_by(Asamblea.id.desc()).limit(50)).all():
@@ -133,7 +156,7 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
         texto_asamb = f"# Agenda\n{asamb.agenda}\n\n# Acta\n{asamb.acta or 'Pendiente de cierre'}"
         fragmentos_nuevos += _indexar_fuente(
             db, edificio_id, "asamblea", asamb.id, f"Asamblea: {asamb.titulo}", texto_asamb,
-            publico_comunidad=(asamb.estado != "borrador"),
+            publico_comunidad=(asamb.estado != "borrador"), fuentes_cache=fuentes_cache,
         )
 
     for esp in db.scalars(select(EspacioComun).where(EspacioComun.edificio_id == edificio_id)).all():
@@ -142,12 +165,14 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
             f"Espacio común {esp.nombre}. Tarifa: CLP {float(esp.tarifa):,.0f}. "
             f"Garantía: CLP {float(esp.garantia):,.0f}. Aforo máximo: {esp.aforo} personas."
         )
-        fragmentos_nuevos += _indexar_fuente(db, edificio_id, "espacio", esp.id, f"Espacio: {esp.nombre}", texto_esp, publico_comunidad=True)
+        fragmentos_nuevos += _indexar_fuente(db, edificio_id, "espacio", esp.id, f"Espacio: {esp.nombre}", texto_esp,
+                                             publico_comunidad=True, fuentes_cache=fuentes_cache)
         upsert_memoria_entidad(
             db, edificio_id, "espacio", esp.nombre.lower(),
             {"tarifa": float(esp.tarifa), "garantia": float(esp.garantia), "aforo": esp.aforo},
             [texto_esp],
             fuente_ref=f"espacio:{esp.id}",
+            cache_entidad=memorias_cache, autoflush=False,
         )
 
     for inc in db.scalars(select(Incidencia).where(Incidencia.edificio_id == edificio_id).order_by(Incidencia.id.desc()).limit(100)).all():
@@ -155,16 +180,13 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
         texto_inc = f"Incidencia #{inc.id} ({inc.estado}, prioridad {inc.prioridad}): {inc.titulo}. {inc.descripcion}"
         fragmentos_nuevos += _indexar_fuente(
             db, edificio_id, "incidencia", inc.id, inc.titulo, texto_inc,
-            publico_comunidad=False, unidad_id=inc.unidad_id,
+            publico_comunidad=False, unidad_id=inc.unidad_id, fuentes_cache=fuentes_cache,
         )
 
     # Elimina fuentes obsoletas o reglamentos derogados del edificio
     tipos_gestionados = ("reglamento", "comunicado", "documento", "asamblea", "espacio", "incidencia")
-    for f_old in db.scalars(select(FuenteConocimiento).where(
-        FuenteConocimiento.edificio_id == edificio_id,
-        FuenteConocimiento.tipo_fuente.in_(tipos_gestionados),
-    )).all():
-        if (f_old.tipo_fuente, f_old.referencia_id) not in activas:
+    for (tipo_f, ref_id), f_old in list(fuentes_cache.items()):
+        if tipo_f in tipos_gestionados and (tipo_f, ref_id) not in activas:
             db.query(FragmentoConocimiento).filter(FragmentoConocimiento.fuente_id == f_old.id).delete()
             db.delete(f_old)
     db.flush()
@@ -175,7 +197,9 @@ def indexar_edificio(db: Session, edificio_id: str) -> dict:
             {"numero": u.numero, "torre": u.torre or "", "piso": u.piso, "coeficiente": float(u.coeficiente)},
             [f"Departamento {u.numero} (torre '{u.torre or 'principal'}', piso {u.piso or '-'}), coeficiente {float(u.coeficiente):.4f}."],
             fuente_ref=f"unidad:{u.id}", unidad_id=u.id,
+            cache_entidad=memorias_cache, autoflush=False,
         )
+    db.flush()
 
     total_fuentes = db.query(FuenteConocimiento).filter(FuenteConocimiento.edificio_id == edificio_id).count()
     total_frag = db.query(FragmentoConocimiento).filter(FragmentoConocimiento.edificio_id == edificio_id).count()
@@ -217,8 +241,12 @@ def responder_pregunta(
             "bloqueo_seguridad": True,
         }
 
-    sesion = obtener_o_crear_sesion(db, edificio_id, user.residente_id, unidad_id_restringida, sesion_uuid)
-    hist_sesion = obtener_historial_sesion(db, sesion.id)
+    sesion = db.scalar(select(SesionMemoria).where(
+        SesionMemoria.sesion_uuid == sesion_uuid,
+        SesionMemoria.edificio_id == edificio_id,
+        SesionMemoria.residente_id == user.residente_id,
+    )) if sesion_uuid else None
+    hist_sesion = obtener_historial_sesion(db, sesion.id) if sesion else []
 
     # Pre-filtro estricto por edificio y alcance de usuario
     q_frag = select(FragmentoConocimiento).where(FragmentoConocimiento.edificio_id == edificio_id)
@@ -236,7 +264,7 @@ def responder_pregunta(
 
     exp = expandir_consulta(
         pregunta, vocabulario_indexado=vocab,
-        historial_sesion=hist_sesion, entidades_activas=list(sesion.entidades_activas or []),
+        historial_sesion=hist_sesion, entidades_activas=list((sesion.entidades_activas if sesion else None) or []),
     )
     vec_q = calcular_embedding(exp["pregunta_resuelta"], tokens_extra=exp["tokens_expandidos"])
     hits = recuperar_y_rerankear(fragmentos, exp["tokens_base"], exp["tokens_expandidos"], vec_q, top_k=5)
@@ -330,6 +358,8 @@ def responder_pregunta(
             except Exception as exc:
                 logging.getLogger("edificio.qa").warning("Fallback determinista en Q&A (%s)", exc.__class__.__name__)
 
+    if sesion is None:
+        sesion = obtener_o_crear_sesion(db, edificio_id, user.residente_id, unidad_id_restringida, sesion_uuid)
     entidades_detectadas = [f"{e.entidad_tipo}:{e.entidad_clave}" for e in reversed(mems_ent[:2])]
     registrar_turno_sesion(db, sesion, "usuario", redactar_secretos(pregunta), entidades_detectadas)
     registrar_turno_sesion(db, sesion, "asistente", respuesta_final[:1000], entidades_detectadas)

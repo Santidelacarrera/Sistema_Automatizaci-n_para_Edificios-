@@ -86,12 +86,12 @@ def cache_invalidate(prefijo: str) -> None:
     r = _redis_client()
     if r is not None:
         try:
-            con_sep = prefijo.endswith(":")
-            base = prefijo[:-1] if con_sep else prefijo
-            esc = _escapar_glob(base)
-            claves = [] if con_sep else [f"edif:{base}"]
-            claves.extend(r.scan_iter(match=f"edif:{esc}:*"))
-            if claves:
-                r.unlink(*claves)
+            if prefijo.endswith(":"):
+                esc = _escapar_glob(prefijo[:-1])
+                claves = list(r.scan_iter(match=f"edif:{esc}:*"))
+                if claves:
+                    r.unlink(*claves)
+            else:
+                r.unlink(f"edif:{prefijo}")
         except Exception:
             pass

@@ -93,7 +93,7 @@ class LectorWiegand(Lector):
 
     def _agregar(self, bit):
         ahora_us = _us()
-        if self._ultimo_flanco is not None and _diff_us(ahora_us, self._ultimo_flanco) < 150:
+        if self._ultimo_flanco is not None and 0 <= _diff_us(ahora_us, self._ultimo_flanco) < 150:
             return
         self._ultimo_flanco = ahora_us
         if len(self._bits) < 64:
@@ -116,8 +116,11 @@ class LectorWiegand(Lector):
                 if _diff_ms(_ms(), self._ultimo_ms) > self.trama_ms:  # trama incompleta: se descarta
                     incompleta = len(self._bits)
                     self._bits = []
+                    self._ultimo_flanco = None
                 return None
             bits, self._bits = self._bits[:self.largo], self._bits[self.largo:]
+            if not self._bits:
+                self._ultimo_flanco = None
         finally:
             _fin_seccion_critica(estado)
             if incompleta:
@@ -191,7 +194,7 @@ class LectorRC522(Lector):
             return None
         uid = "".join("{:02X}".format(x) for x in raw)
         ahora = _ms()
-        if uid == self._ultimo and _diff_ms(ahora, self._ultimo_ms) < 3000:  # antirrebote de llavero
+        if uid == self._ultimo and 0 <= _diff_ms(ahora, self._ultimo_ms) < 3000:  # antirrebote de llavero
             return None
         self._ultimo, self._ultimo_ms = uid, ahora
         return uid, None

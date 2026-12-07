@@ -1,22 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
 import { Morosidad, Resumen } from "./Morosidad";
+import { hoyISO } from "./ui";
 
 const SECCIONES = [["gastos", "Gastos comunes"], ["cartola", "Cartola bancaria"], ["circular", "Circular"], ["medidores", "Medidores"], ["mora", "Mora e intereses"], ["extras", "Multas y Fondo"]];
-const mesActual = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+const mesActual = () => hoyISO().slice(0, 7);
 const FILA = () => ({ k: Math.random().toString(36).slice(2), concepto: "", monto: "", tipo: "ordinario", base: "coeficiente", servicio: "agua" });
 
 function Aviso({ msg }) {
-  return msg ? <p role="status" className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p> : null;
+  return msg ? <p role="status" aria-live={msg.ok ? "polite" : "assertive"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p> : null;
 }
 function Campo({ id, label, error, ayuda, children }) {
   return (
     <div className="campo">
       <label htmlFor={id}>{label}</label>
       {children}
-      {ayuda && !error && <span className="ayuda">{ayuda}</span>}
-      {error && <span className="error-campo">{error}</span>}
+      {ayuda && !error && <span className="ayuda" id={`${id}-ayuda`}>{ayuda}</span>}
+      {error && <span className="error-campo" id={`${id}-error`}>{error}</span>}
     </div>
   );
 }
@@ -33,8 +34,16 @@ function GenerarGastos({ api, unidades, onGenerado }) {
   const [confirmar, setConfirmar] = useState(false);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
-  const total = filas.reduce((s, f) => s + (Number(f.monto) || 0), 0);
   const setFila = (k, campo, v) => setFilas(filas.map((f) => (f.k === k ? { ...f, [campo]: v } : f)));
+  const total = filas.reduce((s, f) => s + (Number(f.monto) || 0), 0);
+  const confirmarRef = useRef(null);
+  useEffect(() => {
+    if (!confirmar) return undefined;
+    confirmarRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") setConfirmar(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmar]);
 
   const validar = () => {
     const x = {};
@@ -44,6 +53,7 @@ function GenerarGastos({ api, unidades, onGenerado }) {
     if (fondo === "" || !Number.isFinite(fPct) || fPct < 0 || fPct > 100) x.fondo = "El fondo debe estar entre 0 y 100%.";
     filas.forEach((f) => {
       if (!f.concepto.trim()) x[`c${f.k}`] = "Escribe el concepto.";
+      else if (f.concepto.trim().length > 55) x[`c${f.k}`] = "El concepto no debe superar 55 caracteres.";
       if (!(Number(f.monto) > 0)) x[`m${f.k}`] = "El monto debe ser mayor que 0.";
     });
     setErr(x);
@@ -65,19 +75,19 @@ function GenerarGastos({ api, unidades, onGenerado }) {
     <form className="form-admin" onSubmit={pedirConfirmacion} noValidate aria-labelledby="gg-titulo">
       <h3 id="gg-titulo">Generar gastos comunes</h3>
       <div className="grid-form">
-        <Campo id="gg-periodo" label="Mes" error={err.periodo}><input id="gg-periodo" type="month" value={periodo} onChange={(e) => setPeriodo(e.target.value)} aria-invalid={!!err.periodo} /></Campo>
-        <Campo id="gg-venc" label="Vence el" error={err.venc}><input id="gg-venc" type="date" value={venc} onChange={(e) => setVenc(e.target.value)} aria-invalid={!!err.venc} /></Campo>
-        <Campo id="gg-fondo" label="Fondo de reserva (%)" error={err.fondo} ayuda="Opcional. Se suma sobre los gastos ordinarios y se reparte por coeficiente; 0 no agrega nada."><input id="gg-fondo" type="number" min="0" max="100" step="0.5" value={fondo} onChange={(e) => setFondo(e.target.value)} aria-invalid={!!err.fondo} /></Campo>
+        <Campo id="gg-periodo" label="Mes" error={err.periodo}><input id="gg-periodo" type="month" value={periodo} onChange={(e) => setPeriodo(e.target.value)} aria-invalid={!!err.periodo} aria-describedby={err.periodo ? "gg-periodo-error" : undefined} /></Campo>
+        <Campo id="gg-venc" label="Vence el" error={err.venc}><input id="gg-venc" type="date" value={venc} onChange={(e) => setVenc(e.target.value)} aria-invalid={!!err.venc} aria-describedby={err.venc ? "gg-venc-error" : undefined} /></Campo>
+        <Campo id="gg-fondo" label="Fondo de reserva (%)" error={err.fondo} ayuda="Opcional. Se suma sobre los gastos ordinarios y se reparte por coeficiente; 0 no agrega nada."><input id="gg-fondo" type="number" min="0" max="100" step="0.5" value={fondo} onChange={(e) => setFondo(e.target.value)} aria-invalid={!!err.fondo} aria-describedby={err.fondo ? "gg-fondo-error" : "gg-fondo-ayuda"} /></Campo>
       </div>
       <fieldset className="gastos-filas">
         <legend>Gastos del mes</legend>
         {filas.map((f, i) => (
           <div className="gasto-fila" key={f.k}>
             <Campo id={`gg-c-${f.k}`} label={i === 0 ? "Concepto" : `Concepto ${i + 1}`} error={err[`c${f.k}`]}>
-              <input id={`gg-c-${f.k}`} value={f.concepto} onChange={(e) => setFila(f.k, "concepto", e.target.value)} maxLength={80} placeholder="Administración, agua, remuneraciones…" aria-invalid={!!err[`c${f.k}`]} />
+              <input id={`gg-c-${f.k}`} value={f.concepto} onChange={(e) => setFila(f.k, "concepto", e.target.value)} maxLength={55} placeholder="Administración, agua, remuneraciones…" aria-invalid={!!err[`c${f.k}`]} aria-describedby={err[`c${f.k}`] ? `gg-c-${f.k}-error` : undefined} />
             </Campo>
             <Campo id={`gg-m-${f.k}`} label="Monto total (CLP)" error={err[`m${f.k}`]}>
-              <input id={`gg-m-${f.k}`} type="number" min="1" step="1" value={f.monto} onChange={(e) => setFila(f.k, "monto", e.target.value)} aria-invalid={!!err[`m${f.k}`]} />
+              <input id={`gg-m-${f.k}`} type="number" min="1" step="1" value={f.monto} onChange={(e) => setFila(f.k, "monto", e.target.value)} aria-invalid={!!err[`m${f.k}`]} aria-describedby={err[`m${f.k}`] ? `gg-m-${f.k}-error` : undefined} />
             </Campo>
             <Campo id={`gg-t-${f.k}`} label="Tipo">
               <select id={`gg-t-${f.k}`} value={f.tipo} onChange={(e) => setFila(f.k, "tipo", e.target.value)}><option value="ordinario">Ordinario</option><option value="extraordinario">Extraordinario</option></select>
@@ -96,7 +106,7 @@ function GenerarGastos({ api, unidades, onGenerado }) {
       <p className="total-gastos">Total del mes: <b>{clp(total)}</b> entre {unidades} departamentos</p>
       {!confirmar && <div className="acciones"><button className="btn">Revisar y generar</button></div>}
       {confirmar && (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar generación de gastos comunes"
+        <div ref={confirmarRef} tabIndex={-1} className="aviso err" role="alertdialog" aria-label="Confirmar generación de gastos comunes"
           onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
           <p>Se emitirán <b>{clp(total)}</b> a {unidades} departamentos por {periodo}. Un mes ya generado no se puede volver a generar. ¿Continuar?</p>
           <button type="button" className="btn" disabled={busy} onClick={generar}>Sí, generar</button>{" "}
@@ -124,7 +134,7 @@ function Periodos({ periodos, api }) {
           <thead><tr><th>Mes</th><th className="der">Emitido</th><th className="der">Por cobrar</th><th>Deptos</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
           <tbody>{periodos.map((p) => (
             <tr key={p.periodo}><td className="n">{p.periodo}</td><td className="der">{clp(p.emitido)}</td><td className="der">{clp(p.pendiente)}</td><td>{p.unidades}</td>
-              <td><button type="button" className="mini" disabled={busy === p.periodo} onClick={() => enviar(p.periodo)} aria-label={`Enviar el gasto común de ${p.periodo} por correo`}>Enviar por correo</button></td></tr>))}</tbody>
+              <td><button type="button" className="mini" disabled={Boolean(busy)} onClick={() => enviar(p.periodo)} aria-label={`Enviar el gasto común de ${p.periodo} por correo`}>Enviar por correo</button></td></tr>))}</tbody>
         </table>)}
       <Aviso msg={msg} />
     </section>
@@ -189,7 +199,9 @@ function Circular({ api }) {
     try {
       // Texto plano del administrador → párrafos HTML escapados (nunca HTML suelto en el correo).
       const html = cuerpo.trim().split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
-      setMsg(textoEnvio(await api.enviarCircular({ asunto: asunto.trim(), cuerpo_html: html })));
+      const r = await api.enviarCircular({ asunto: asunto.trim(), cuerpo_html: html });
+      setMsg(textoEnvio(r));
+      if (r?.encolado) { setAsunto(""); setCuerpo(""); }
     } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
     finally { setBusy(false); }
   };
@@ -197,9 +209,9 @@ function Circular({ api }) {
     <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="ci-titulo">
       <h3 id="ci-titulo">Enviar una circular</h3>
       <p className="ayuda">Se envía por correo a todos los residentes activos que tengan correo registrado.</p>
-      <Campo id="ci-asunto" label="Asunto" error={err.asunto}><input id="ci-asunto" value={asunto} onChange={(e) => setAsunto(e.target.value)} maxLength={150} aria-invalid={!!err.asunto} /></Campo>
+      <Campo id="ci-asunto" label="Asunto" error={err.asunto}><input id="ci-asunto" value={asunto} onChange={(e) => setAsunto(e.target.value)} maxLength={150} aria-invalid={!!err.asunto} aria-describedby={err.asunto ? "ci-asunto-error" : undefined} /></Campo>
       <Campo id="ci-cuerpo" label="Mensaje" error={err.cuerpo} ayuda="Una línea en blanco separa los párrafos.">
-        <textarea id="ci-cuerpo" rows={8} maxLength={10000} value={cuerpo} onChange={(e) => setCuerpo(e.target.value)} aria-invalid={!!err.cuerpo} />
+        <textarea id="ci-cuerpo" rows={8} maxLength={10000} value={cuerpo} onChange={(e) => setCuerpo(e.target.value)} aria-invalid={!!err.cuerpo} aria-describedby={err.cuerpo ? "ci-cuerpo-error" : "ci-cuerpo-ayuda"} />
       </Campo>
       <div className="acciones"><button className="btn" disabled={busy}>Enviar a los residentes</button></div>
       <Aviso msg={msg} />
@@ -231,7 +243,7 @@ function Medidores({ api, unidades }) {
     setBusy(true);
     try {
       await api.cargarLectura({ unidad_id: Number(f.unidad_id), periodo: f.periodo, servicio: f.servicio, consumo: cons });
-      setMsg({ ok: true, t: "Lectura guardada." }); setF({ ...f, consumo: "" });
+      setMsg({ ok: true, t: "Lectura guardada." }); setF((prev) => ({ ...prev, consumo: "" }));
     } catch (x2) { setMsg({ ok: false, t: mensajeError(x2) }); }
     finally { setBusy(false); }
   };
@@ -414,16 +426,26 @@ export default function Finanzas({ api, data, onChange }) {
         <p>Genere los gastos comunes del mes, concilie pagos con la cartola y avise a los residentes.</p>
         {api.descargar && <button type="button" className="btn sec" disabled={descargandoPdf} onClick={descargarResumen}>Descargar resumen financiero PDF</button>}
       </header>
-      <div className="subtabs" role="tablist" aria-label="Secciones de finanzas">
-        {SECCIONES.map(([k, t]) => <button key={k} role="tab" aria-selected={sec === k} className={sec === k ? "tab on" : "tab"} onClick={() => setSec(k)}>{t}</button>)}
+      <div className="subtabs" role="tablist" aria-label="Secciones de finanzas" onKeyDown={(e) => {
+        const idx = SECCIONES.findIndex(([k]) => k === sec);
+        let n = -1;
+        if (e.key === "ArrowRight") n = (idx + 1) % SECCIONES.length;
+        else if (e.key === "ArrowLeft") n = (idx - 1 + SECCIONES.length) % SECCIONES.length;
+        else if (e.key === "Home") n = 0;
+        else if (e.key === "End") n = SECCIONES.length - 1;
+        if (n >= 0) { e.preventDefault(); setSec(SECCIONES[n][0]); e.currentTarget.children[n]?.focus(); }
+      }}>
+        {SECCIONES.map(([k, t]) => <button key={k} type="button" id={`fin-tab-${k}`} role="tab" aria-selected={sec === k} aria-controls={`fin-panel-${k}`} tabIndex={sec === k ? 0 : -1} className={sec === k ? "tab on" : "tab"} onClick={() => setSec(k)}>{t}</button>)}
       </div>
       {errCarga && <p role="alert" className="aviso err">{errCarga}</p>}
+      <div role="tabpanel" id={`fin-panel-${sec}`} aria-labelledby={`fin-tab-${sec}`}>
       {sec === "gastos" && (<><GenerarGastos api={api} unidades={data.unidades.length} onGenerado={() => { cargar(); refrescar(); }} /><Periodos periodos={periodos} api={api} /></>)}
       {sec === "cartola" && <Cartola api={api} onListo={refrescar} />}
       {sec === "circular" && <Circular api={api} />}
       {sec === "medidores" && <Medidores api={api} unidades={data.unidades} />}
       {sec === "mora" && (<div className="seccion-vista"><Resumen api={api} refresco={refrescoMora} /><Morosidad api={api} onChange={refrescar} /></div>)}
       {sec === "extras" && <MultasYFondo api={api} unidades={data.unidades} onChange={refrescar} />}
+      </div>
     </div>
   );
 }

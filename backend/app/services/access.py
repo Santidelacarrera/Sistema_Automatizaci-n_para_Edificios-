@@ -132,15 +132,28 @@ def reservar_visita(db: Session, edificio: Edificio, unidad_id: int, nombre: str
 
 def liberar_no_show(db: Session, edificio: Edificio | None = None) -> int:
     """Libera reservas cuya llegada excedió la tolerancia (por defecto 20 min)."""
+    db.flush()
     ahora = ahora_local()  # desde/hasta de una visita están en hora local
-    q = select(Visita).where(Visita.estado == EstadoVisita.reservada, Visita.usos == 0)
+    q = select(Visita).where(
+        Visita.estado == EstadoVisita.reservada,
+        Visita.usos == 0,
+        Visita.desde < ahora,
+    )
     if edificio:
         q = q.where(Visita.edificio_id == edificio.id)
-    q = q.order_by(Visita.id).limit(500).with_for_update(skip_locked=True)
+    q = q.order_by(Visita.desde.asc()).limit(500).with_for_update(skip_locked=True)
+    visitas = list(db.scalars(q))
+    if not visitas:
+        return 0
+    edificios_map = (
+        {edificio.id: edificio}
+        if edificio
+        else {e.id: e for e in db.scalars(select(Edificio).where(Edificio.id.in_({v.edificio_id for v in visitas})))}
+    )
     n = 0
-    for v in db.scalars(q):
-        ed = edificio or db.get(Edificio, v.edificio_id)
-        if ahora > v.desde + timedelta(minutes=ed.tolerancia_visita_min):
+    for v in visitas:
+        ed = edificios_map.get(v.edificio_id)
+        if ed and ahora > v.desde + timedelta(minutes=ed.tolerancia_visita_min):
             v.estado = EstadoVisita.no_show
             n += 1
             events.publish(db, v.edificio_id, "visita.no_show", {"visita_id": v.id, "unidad_id": v.unidad_id})
@@ -245,7 +258,7 @@ def _autorizar(db: Session, ed: Edificio, valor: str, punto: str, fuente: str, d
         return Decision(False, "Credencial desconocida", "denegada")
     # patente
     q_veh = select(Vehiculo).where(Vehiculo.edificio_id == ed.id, Vehiculo.patente == valor)
-    if ed.anti_passback:
+    if ed.anti_passback or ed.modo_acceso == ModoAcceso.sticker_y_patente.value:
         q_veh = q_veh.with_for_update()
     veh = db.scalar(q_veh)
     if not veh:
@@ -272,8 +285,10 @@ def _autorizar_sticker(db: Session, ed: Edificio, tag: Tag, punto: str, direccio
             return Decision(False, "Residente inactivo", "denegada")
     if punto != "vehicular":
         return _finalizar_tag(db, ed, tag, "Residente", punto, ahora)
-    veh = db.scalar(select(Vehiculo).where(Vehiculo.edificio_id == ed.id, Vehiculo.tag_id == tag.id,
-                                           Vehiculo.activo.is_(True)))
+    q_veh = select(Vehiculo).where(Vehiculo.edificio_id == ed.id, Vehiculo.tag_id == tag.id, Vehiculo.activo.is_(True))
+    if ed.anti_passback or ed.modo_acceso == ModoAcceso.sticker_y_patente.value:
+        q_veh = q_veh.with_for_update()
+    veh = db.scalar(q_veh)
     if ed.modo_acceso == ModoAcceso.solo_patente.value:
         return Decision(False, "Este edificio abre sólo con patente", "denegada")
     if ed.modo_acceso == ModoAcceso.sticker_y_patente.value:
@@ -301,8 +316,9 @@ def _autorizar_visita_patente(db: Session, ed: Edificio, valor: str, ahora) -> D
     v = db.scalar(
         base_visita.where(Visita.desde <= ahora_loc + timedelta(minutes=5))
         .order_by(Visita.desde.asc())
+        .with_for_update()
         .limit(1)
-    ) or db.scalar(base_visita.order_by(Visita.desde.asc()).limit(1))
+    ) or db.scalar(base_visita.order_by(Visita.desde.asc()).with_for_update().limit(1))
     if v:
         return _pasar_visita(db, ed, v, ahora)
     from ..operations_models import VisitaRecurrente

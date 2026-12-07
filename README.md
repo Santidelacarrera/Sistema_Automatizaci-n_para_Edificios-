@@ -95,10 +95,10 @@ Cada componente se marca con una de tres categorías. No se deben confundir:
 | Componente | Estado | Cómo se verificó |
 |---|---|---|
 | Lógica de acceso (modos, correlación sticker↔patente, antirrebote, anti-passback) | Probado con ejecución real | Suite de backend contra SQLite |
-| Migraciones Alembic (0001, 0002) | Probado con ejecución real | `upgrade`, `downgrade`, `check` sin diferencias |
+| Migraciones Alembic (`0001` a `0017_indices_produccion`) | Probado con ejecución real | `upgrade`, `downgrade`, `check` sin diferencias |
 | Carga de datos (`seed.py`, `importar_csv.py`, `importar_stickers.py`) | Probado con ejecución real | Tests y CLI sobre base migrada |
-| Panel web (administración, portón, ficha, ajustes, prueba de alcance) | Probado con ejecución real | Playwright en modo demo, Chrome real (14/14) |
-| Panel contra el backend real | Probado con ejecución real | Playwright contra API + panel con datos sembrados (`scripts/e2e_real.sh`, 3/3) |
+| Panel web (administración, portón, ficha, ajustes, prueba de alcance) | Probado con ejecución real | Playwright en modo demo, Chrome real (43/43 E2E demo) |
+| Panel contra el backend real | Probado con ejecución real | Playwright contra API + panel con datos sembrados (`python scripts/e2e_local.py`, 28/28 E2E real) |
 | PostgreSQL 16 real | Probado con ejecución real | Migraciones (`upgrade` + `check`) y suite completa contra PostgreSQL; carreras de concurrencia reproducidas sin bloqueo y corregidas |
 | Celery + Redis reales | Probado con ejecución real | Worker en proceso `solo` ejecutó `purgar_datos`, `liberar_no_show` y `enviar_email` por la cola |
 | Bloqueo de login, rotación de clave de lector, retención y anonimización | Probado con ejecución real | Suite de backend |
@@ -108,12 +108,12 @@ Cada componente se marca con una de tres categorías. No se deben confundir:
 | WhatsApp (Evolution API) | Probado con doble | Sin instancia real |
 | Correo (SMTP / SES) | Probado con doble | Sin envío real |
 | Supabase (PostgreSQL) | Sin probar | El motor es PostgreSQL y está probado; falta la conexión a **su** proyecto de Supabase |
-| Panel: reservas (visita con QR, espacios, cancelación) y finanzas (gastos, cartola, circular, medidores) | Probado con ejecución real | Playwright en modo demo (20/20) y contra el backend real (4/4) |
+| Panel: reservas (visita con QR, espacios, cancelación) y finanzas (gastos, cartola, circular, medidores) | Probado con ejecución real | Cubierto por suites Playwright demo (43/43) y real (28/28) |
 | Respaldo y restauración de PostgreSQL | Probado con ejecución real | `scripts/respaldo_db.sh` y `restaurar_db.sh` contra PostgreSQL 16: las filas restauradas coinciden |
-| Panel como imagen standalone | Probado con ejecución real | Build `NEXT_OUTPUT=standalone` y servidor Node respondiendo con CSP; la imagen Docker no se construyó |
+| Panel como imagen standalone | Probado con ejecución real | Build `NEXT_OUTPUT=standalone` y servidor Node respondiendo con CSP; Dockerfiles listos para Railway |
 | WhatsApp: reserva de visitas conversacional (entiende nombre, día, hora y patente; pregunta lo que falta; confirma; envía el QR; ignora webhooks repetidos) | Probado con doble | Suite de backend con Evolution API simulada; el envío de imagen no se ha probado contra Evolution real |
-| Proxy HTTPS (Caddy) | Sin probar | Caddyfile escrito; no hay Caddy ni Docker en este entorno, no se emitió ningún certificado |
-| Docker Compose | Sin probar | `docker compose config` valida el YAML y los perfiles; este entorno no tiene demonio de Docker, así que no se ejecutó `up` |
+| Proxy HTTPS (Caddy) | Validado en sintaxis y compose | `Caddyfile` y `docker compose config` verificados (proxy edge Railway activo con HTTPS/HSTS) |
+| Docker Compose | Validado en sintaxis | `docker compose config` valida el YAML y los perfiles completos (`api`, `worker`, `beat`, `redis`, `db-local`) |
 | Asistente `configurar_entorno.py` y `verificar_conexiones.py` | Probado con ejecución real | Tests con consola simulada; verificación real contra el `.env` |
 
 ---
@@ -186,7 +186,7 @@ no contiene valores reales: [`.env.example`](.env.example).
 |---|---|---|
 | `ENTORNO` | no | `desarrollo` (por defecto) o `produccion`. En producción el servidor **no arranca** con `JWT_SECRET` de ejemplo ni con SQLite. |
 | `DATABASE_URL` | en producción | `postgresql+psycopg://…?sslmode=require`. Vacía = SQLite (sólo desarrollo). |
-| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | no | Conexiones por proceso (5 / 5 por defecto). Limitarlas cuando la base es un pooler. |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | no | Conexiones por proceso (10 / 10 por defecto). Limitarlas cuando la base es un pooler. |
 | `JWT_SECRET` | sí | Firma las sesiones del panel. Mínimo 32 caracteres. |
 | `WHATSAPP_WEBHOOK_TOKEN` | para WhatsApp | Cabecera `X-Webhook-Token` del webhook de Evolution API. |
 | `CORS_ORIGINS` | no | Orígenes del panel, separados por coma. |
@@ -240,7 +240,7 @@ roles lo cubren.
 | Entrada doble sin salida | Anti-passback opcional con dirección entrada/salida. |
 | Secretos en el repositorio | `.env` ignorado por Git; escáner de secretos en pruebas y en pre-commit. |
 | Configuración insegura en producción | `ENTORNO=produccion` impide arrancar con valores de ejemplo o con SQLite. |
-| Fuerza bruta a la sesión | Pendiente (ver hoja de ruta). |
+| Fuerza bruta a la sesión | Bloqueo temporal por usuario/correo e IP (`LOGIN_MAX_INTENTOS` / `LOGIN_VENTANA_MIN`), limpieza tras éxito. |
 | Transporte del lector | HTTP en red local o HTTPS configurando API_BASE y NTP en el firmware (ver firmware/esp32/README.md). |
 
 Para la revisión de amenazas por componente, ver `docs/PORTON_UHF.md` (clonación y pruebas de
@@ -251,9 +251,9 @@ seguridad del portón) y `docs/CREDENCIALES.md` (rotación y respuesta a filtrac
 ## Pruebas
 
 ```bash
-cd backend && pytest                 # 197 pruebas: reglas, acceso, stickers, firmware, configuración
+cd backend && pytest                 # suite completa (reglas, acceso, pasarelas, QA/memoria, concurrencia)
 cd frontend && npm run build         # compilación del panel
-cd frontend && PW_CHANNEL=chrome npx playwright test   # 14 pruebas E2E en modo demo
+python scripts/e2e_local.py          # suite completa E2E (43 demo + 28 real + prueba de carga)
 ```
 
 | Área | Qué cubre |
@@ -276,7 +276,7 @@ credenciales reales ni servicios externos.
 backend/
   app/                 API: routers, servicios, modelos, reglas, configuración
     services/          lógica de acceso, stickers, cobranza, finanzas, administración
-  migrations/          Alembic (0001 esquema inicial, 0002 stickers y modos de acceso)
+  migrations/          Alembic (`0001` a `0017_indices_produccion`)
   scripts/             seed, importadores (CSV y stickers), superadmin
   integraciones/lpr/   traductor de cámaras de patentes + adaptadores por marca
   tests/               suite de pytest
@@ -322,8 +322,7 @@ Limitaciones actuales, sin maquillar:
 
 - **Hardware del portón sin probar** en equipo real (cableado, niveles lógicos, relé, Ethernet,
   interrupciones del lector). La lista de pruebas de banco está en `firmware/esp32/README.md`.
-- **Transporte sin cifrar** entre lectores y servidor (HTTP en red local). Requiere HTTPS antes de
-  producción.
+- **Transporte sin cifrar en red local opcional**: en producción debe usarse HTTPS configurando `API_BASE` con `https://` y sincronización NTP (ver `firmware/esp32/README.md`).
 - **Cámaras Hikvision y Dahua** sin implementar: esqueleto que responde `501` hasta confirmar el
   formato del modelo.
 - **WhatsApp y correo** verificados sólo con dobles; el webhook depende de que Evolution API envíe

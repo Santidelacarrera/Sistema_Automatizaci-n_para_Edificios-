@@ -14,7 +14,7 @@ DEST="${ARGS[1]/postgresql+psycopg:/postgresql:}"; DEST="${DEST/#postgres:/postg
 command -v pg_restore >/dev/null || { echo "Falta pg_restore (instale postgresql-client)."; exit 1; }
 command -v psql >/dev/null || { echo "Falta psql (instale postgresql-client)."; exit 1; }
 if [ -z "${DATABASE_URL:-}" ] && [ -f .env ]; then
-  DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env | tr -d '\r' | sed -E "s/^DATABASE_URL=//; s/^[\"']//; s/[\"']$//")"
+  DATABASE_URL="$({ grep -m1 '^DATABASE_URL=' .env || true; } | tr -d '\r' | sed -E "s/^DATABASE_URL=//; s/^[\"']//; s/[\"']$//")"
 fi
 ACTUAL="${DATABASE_URL:-}"; ACTUAL="${ACTUAL/postgresql+psycopg:/postgresql:}"; ACTUAL="${ACTUAL/#postgres:/postgresql:}"
 if [ "$SOBRE" -eq 0 ] && [ -n "$ACTUAL" ] && [ "$DEST" = "$ACTUAL" ]; then

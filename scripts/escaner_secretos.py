@@ -1,6 +1,6 @@
 """Detecta secretos reales en archivos versionados (claves, contraseñas, URLs de base con usuario y clave).
 
-Lo usan la prueba automática (backend/tests/test_secretos.py) y el chequeo pre-commit
+Lo usan la prueba automática (backend/tests/test_seguridad_config.py) y el chequeo pre-commit
 (scripts/pre_commit_secretos.py). Los valores de ejemplo y los marcadores (cambiar, pegar, usuario...)
 se ignoran a propósito: la documentación los usa.
 

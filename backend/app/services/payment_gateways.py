@@ -234,7 +234,7 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto confirmado por Transbank no coincide con la orden")
         buy_order_resp = str(data.get("buy_order") or "").strip()
-        if orden_compra and buy_order_resp and buy_order_resp != orden_compra[:26]:
+        if orden_compra and buy_order_resp != orden_compra[:26]:
             raise HTTPException(409, "La orden confirmada por Transbank no coincide con la transacción")
         autorizada = data.get("status") == "AUTHORIZED" and data.get("response_code") == 0
         return {
@@ -278,8 +278,11 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
             raise HTTPException(503, "Respuesta de monto inválida en Mercado Pago") from None
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Mercado Pago no coincide con la orden")
+        curr_mp = str(data.get("currency_id") or "").strip().upper()
+        if curr_mp and curr_mp != "CLP":
+            raise HTTPException(409, "La moneda informada por Mercado Pago no coincide con CLP")
         ext_ref_resp = str(data.get("external_reference") or "").strip()
-        if orden_compra and ext_ref_resp and ext_ref_resp != orden_compra:
+        if orden_compra and ext_ref_resp != orden_compra:
             raise HTTPException(409, "La referencia externa de Mercado Pago no coincide con la orden")
         st_mp = str(data.get("status") or "").lower()
         estado_mp = "autorizada" if st_mp == "approved" else ("iniciada" if st_mp in ("pending", "in_process") else "rechazada")
@@ -310,8 +313,11 @@ def confirmar_transaccion(proveedor: str, token: str, monto_esperado: float, res
             raise HTTPException(503, "Respuesta de monto inválida en Khipu") from None
         if monto_resp != monto_entero:
             raise HTTPException(409, "El monto informado por Khipu no coincide con la orden")
+        curr_kh = str(data.get("currency") or "").strip().upper()
+        if curr_kh and curr_kh != "CLP":
+            raise HTTPException(409, "La moneda informada por Khipu no coincide con CLP")
         tx_id_resp = str(data.get("transaction_id") or "").strip()
-        if orden_compra and tx_id_resp and tx_id_resp != orden_compra:
+        if orden_compra and tx_id_resp != orden_compra:
             raise HTTPException(409, "La transacción informada por Khipu no coincide con la orden")
         st_kh = str(data.get("status") or "").lower()
         estado_kh = "autorizada" if st_kh == "done" else ("iniciada" if st_kh == "pending" else "rechazada")
@@ -371,6 +377,16 @@ def liquidar_transaccion(db, tx, actor_id: int | None = None) -> None:
     )
 
 
+def aplicar_confirmacion(db, tx, res: dict, actor_id: int | None = None) -> None:
+    """Aplica el resultado ya consultado de la pasarela bajo bloqueo transaccional y lo liquida."""
+    tx.estado = res["estado"]
+    tx.codigo_autorizacion = res.get("codigo_autorizacion", "")
+    if tx.estado != "iniciada":
+        tx.confirmado_at = utcnow()
+    if tx.estado == "autorizada":
+        liquidar_transaccion(db, tx, actor_id=actor_id)
+
+
 def confirmar_y_liquidar(db, tx, resultado_sandbox: str = "autorizada", actor_id: int | None = None,
                          payment_id: str = "") -> None:
     """Confirma una transacción iniciada ante la pasarela y la liquida si queda autorizada."""
@@ -378,9 +394,4 @@ def confirmar_y_liquidar(db, tx, resultado_sandbox: str = "autorizada", actor_id
         tx.proveedor, tx.token_pasarela, float(tx.monto), resultado_sandbox,
         orden_compra=tx.orden_compra, payment_id=payment_id,
     )
-    tx.estado = res["estado"]
-    tx.codigo_autorizacion = res.get("codigo_autorizacion", "")
-    if tx.estado != "iniciada":
-        tx.confirmado_at = utcnow()
-    if tx.estado == "autorizada":
-        liquidar_transaccion(db, tx, actor_id=actor_id)
+    aplicar_confirmacion(db, tx, res, actor_id=actor_id)

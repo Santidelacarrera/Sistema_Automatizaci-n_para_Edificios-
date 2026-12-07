@@ -1,7 +1,7 @@
 """Modelos relacionales y vectoriales del Banco de Memoria Persistente y Motor Q&A."""
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import utcnow
@@ -44,6 +44,7 @@ class FragmentoConocimiento(Base):
 class SesionMemoria(Base):
     """Memoria de corto plazo por usuario/edificio para mantener el hilo y correferencias."""
     __tablename__ = "sesiones_memoria"
+    __table_args__ = (Index("ix_sesiones_memoria_actualizado", "actualizado"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     sesion_uuid: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
@@ -101,6 +102,10 @@ class MemoriaEntidad(Base):
 class AuditoriaConsultaIA(Base):
     """Trazabilidad completa de consultas al motor Q&A, filtros y controles anti-alucinación."""
     __tablename__ = "auditoria_consultas_ia"
+    __table_args__ = (
+        Index("ix_auditoria_ia_edificio_id_pk", "edificio_id", "id"),
+        Index("ix_auditoria_ia_creado", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     residente_id: Mapped[int] = mapped_column(ForeignKey("residentes.id"), index=True)

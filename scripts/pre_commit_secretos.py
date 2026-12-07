@@ -43,13 +43,17 @@ def revisar() -> list[str]:
     return problemas
 
 
-HOOK = "#!/bin/sh\n# Generado por scripts/pre_commit_secretos.py --instalar\nexec python scripts/pre_commit_secretos.py\n"
+HOOK = "#!/bin/sh\n# Generado por scripts/pre_commit_secretos.py --instalar\nPY=$(command -v python3 || command -v python)\nexec \"$PY\" scripts/pre_commit_secretos.py\n"
 
 
 def instalar() -> Path:
     ruta = RAIZ / ".git" / "hooks" / "pre-commit"
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(HOOK, encoding="utf-8", newline="\n")
+    try:
+        ruta.chmod(0o755)
+    except OSError:
+        pass
     return ruta
 
 

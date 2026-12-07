@@ -154,14 +154,20 @@ def upsert_memoria_entidad(
     hechos: list[str],
     fuente_ref: str = "",
     unidad_id: int | None = None,
+    cache_entidad: dict[tuple[str, str], MemoriaEntidad] | None = None,
+    autoflush: bool = True,
 ) -> MemoriaEntidad:
     """Consolida hechos verificados de una entidad sin sobrescribir atributos previos no vacíos."""
     clave = entidad_clave.strip()[:120]
-    m = db.scalar(select(MemoriaEntidad).where(
-        MemoriaEntidad.edificio_id == edificio_id,
-        MemoriaEntidad.entidad_tipo == entidad_tipo[:40],
-        MemoriaEntidad.entidad_clave == clave,
-    ))
+    tipo = entidad_tipo[:40]
+    if cache_entidad is not None:
+        m = cache_entidad.get((tipo, clave))
+    else:
+        m = db.scalar(select(MemoriaEntidad).where(
+            MemoriaEntidad.edificio_id == edificio_id,
+            MemoriaEntidad.entidad_tipo == tipo,
+            MemoriaEntidad.entidad_clave == clave,
+        ))
     if m:
         attrs = dict(m.atributos_json or {})
         attrs.update({k: v for k, v in atributos.items() if v is not None})
@@ -176,12 +182,13 @@ def upsert_memoria_entidad(
         if unidad_id is not None:
             m.unidad_id = unidad_id
         m.actualizado = utcnow()
-        db.flush()
+        if autoflush:
+            db.flush()
         return m
     m = MemoriaEntidad(
         edificio_id=edificio_id,
         unidad_id=unidad_id,
-        entidad_tipo=entidad_tipo[:40],
+        entidad_tipo=tipo,
         entidad_clave=clave,
         atributos_json=atributos,
         hechos_verificados=hechos[:20],
@@ -189,7 +196,10 @@ def upsert_memoria_entidad(
         fuente_ref=fuente_ref[:200],
     )
     db.add(m)
-    db.flush()
+    if cache_entidad is not None:
+        cache_entidad[(tipo, clave)] = m
+    if autoflush:
+        db.flush()
     return m
 
 

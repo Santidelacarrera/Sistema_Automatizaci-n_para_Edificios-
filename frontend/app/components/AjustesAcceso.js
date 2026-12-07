@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { mensajeError } from "../../lib/validar";
 
 export const MODOS = [
@@ -14,6 +14,14 @@ function ClaveLectores({ api }) {
   const [copiado, setCopiado] = useState(false);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const confRef = useRef(null);
+  useEffect(() => {
+    if (!confirmar) return undefined;
+    confRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") setConfirmar(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmar]);
   const rotar = async () => {
     if (busy) return;
     setBusy(true); setMsg(null); setCopiado(false);
@@ -33,7 +41,7 @@ function ClaveLectores({ api }) {
           <button type="button" className="btn sec" onClick={() => { setClave(null); setCopiado(false); }}>Ya la guardé</button>
         </div>
       ) : confirmar ? (
-        <div className="aviso err" role="alertdialog" aria-label="Confirmar cambio de clave" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
+        <div ref={confRef} tabIndex={-1} className="aviso err" role="alertdialog" aria-label="Confirmar cambio de clave" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(false); }}>
           <p>Los lectores dejarán de abrir hasta que les cargue la clave nueva. ¿Continuar?</p>
           <button type="button" className="btn" disabled={busy} onClick={rotar}>Sí, generar clave nueva</button>{" "}
           <button type="button" className="btn sec" onClick={() => setConfirmar(false)}>Cancelar</button>

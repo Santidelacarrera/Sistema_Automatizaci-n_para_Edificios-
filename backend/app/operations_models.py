@@ -1,7 +1,7 @@
 """Operaciones comunitarias: datos de tenant y trazabilidad persistente."""
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import utcnow
@@ -10,7 +10,12 @@ from .db import Base
 
 class Notificacion(Base):
     __tablename__ = "notificaciones"
-    __table_args__ = (UniqueConstraint("residente_id", "clave", "canal"),)
+    __table_args__ = (
+        UniqueConstraint("residente_id", "clave", "canal"),
+        Index("ix_notificaciones_outbox", "estado", "proximo_intento", "id"),
+        Index("ix_notificaciones_inbox", "edificio_id", "residente_id", "canal", "id"),
+        Index("ix_notificaciones_creado", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     residente_id: Mapped[int] = mapped_column(ForeignKey("residentes.id"), index=True)
@@ -41,6 +46,11 @@ class Proveedor(Base):
 
 class Incidencia(Base):
     __tablename__ = "incidencias"
+    __table_args__ = (
+        Index("ix_incidencias_edificio_estado_id", "edificio_id", "estado", "id"),
+        Index("ix_incidencias_edificio_autor_id", "edificio_id", "autor_id", "id"),
+        Index("ix_incidencias_edificio_unidad_id", "edificio_id", "unidad_id"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     unidad_id: Mapped[int | None] = mapped_column(ForeignKey("unidades.id"))
@@ -182,7 +192,11 @@ class Dispositivo(Base):
 
 class ComandoAcceso(Base):
     __tablename__ = "comandos_acceso"
-    __table_args__ = (UniqueConstraint("dispositivo_id", "idempotencia"),)
+    __table_args__ = (
+        UniqueConstraint("dispositivo_id", "idempotencia"),
+        Index("ix_comandos_acceso_disp_estado_id", "dispositivo_id", "estado", "id"),
+        Index("ix_comandos_acceso_expira", "expira"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     dispositivo_id: Mapped[int] = mapped_column(ForeignKey("dispositivos.id"), index=True)
@@ -338,6 +352,7 @@ class RegistroComunidad(Base):
 class TokenRecuperacion(Base):
     """Token de un solo uso y corta duración para recuperación segura de contraseña."""
     __tablename__ = "tokens_recuperacion"
+    __table_args__ = (Index("ix_tokens_recuperacion_expira", "expira"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     residente_id: Mapped[int] = mapped_column(ForeignKey("residentes.id"), index=True)
@@ -366,6 +381,10 @@ class VisitaRecurrente(Base):
 class AdjuntoOperacion(Base):
     """Fotografías o documentos adjuntos autorizados para incidencias, portería y encomiendas."""
     __tablename__ = "adjuntos_operacion"
+    __table_args__ = (
+        Index("ix_adjuntos_op_edificio_entidad_id", "edificio_id", "entidad", "entidad_id", "id"),
+        Index("ix_adjuntos_op_entidad_creado", "entidad", "creado"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     entidad: Mapped[str] = mapped_column(String(20), index=True)  # incidencia | visita | encomienda
@@ -430,6 +449,10 @@ class BloqueoEspacio(Base):
 class RegistroPorteria(Base):
     """Registro de ingresos y salidas en portería para proveedores, trabajadores y delivery."""
     __tablename__ = "registros_porteria"
+    __table_args__ = (
+        Index("ix_registros_porteria_edificio_id_pk", "edificio_id", "id"),
+        Index("ix_registros_porteria_entrada", "entrada"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     edificio_id: Mapped[str] = mapped_column(ForeignKey("edificios.id"), index=True)
     tipo: Mapped[str] = mapped_column(String(20), index=True)  # proveedor | trabajador | delivery
@@ -447,6 +470,7 @@ class RegistroPorteria(Base):
 class ErrorLog(Base):
     """Registro centralizado de errores no controlados para diagnóstico operativo."""
     __tablename__ = "errores_log"
+    __table_args__ = (Index("ix_errores_log_creado", "creado"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     ruta: Mapped[str] = mapped_column(String(200))
     metodo: Mapped[str] = mapped_column(String(12))

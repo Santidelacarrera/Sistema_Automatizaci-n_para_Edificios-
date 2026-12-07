@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Placa from "./Placa";
 import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
@@ -16,6 +16,13 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
   const [destino, setDestino] = useState({});         // uid -> unidad elegida para reasignar
   const [vincular, setVincular] = useState({});       // vehiculo id -> sticker elegido
   const [historial, setHistorial] = useState(null);
+  const drawerRef = useRef(null);
+  useEffect(() => {
+    drawerRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [u.id, onClose]);
   const cupo = u.estacionamientos - u.vehiculos.length;
 
   const cargarStickers = async (activoRef) => {
@@ -37,15 +44,20 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
   const run = async (fn, ok) => {
     if (busy) return;
     setBusy(true); setMsg(null);
-    try { await fn(); setMsg({ ok: true, t: ok }); await onChange(); await cargarStickers(); }
+    try {
+      const res = await fn();
+      const salida = typeof ok === "function" ? ok(res) : ok;
+      setMsg(typeof salida === "object" && salida !== null ? salida : { ok: true, t: salida });
+      await onChange(); await cargarStickers();
+    }
     catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
     finally { setBusy(false); }
   };
-  const libres = (stickers || []).filter((t) => !t.patente && t.estado === "activo");
+  const libres = (stickers || []).filter((t) => !t.patente && t.estado === "activo" && t.tipo === "vehicular");
   const tagDeVehiculo = (patente) => (stickers || []).find((t) => t.patente === patente);
 
   return (
-    <aside className="drawer" aria-label={`Departamento ${u.numero}`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <aside ref={drawerRef} tabIndex={-1} className="drawer" aria-label={`Departamento ${u.numero}`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <button type="button" className="cerrar" onClick={onClose} aria-label="Cerrar ficha del departamento">×</button>
       <h2 className="drawer-num">{u.numero}</h2>
       {u.codigo_cobro && <p className="drawer-sub">Código de pago <code>{u.codigo_cobro}</code></p>}
@@ -59,7 +71,12 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
             <p className="monto mal">{clp(u.deuda)}</p>
             <p className="nota">{u.vencida > 0 ? `${clp(u.vencida)} vencido.` : "Aún no vence."}</p>
             {esAdmin && (
-              <button type="button" disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), "Recordatorio enviado")}>
+              <button type="button" disabled={busy} className="btn" onClick={() => run(() => api.recordatorios({ unidad_ids: [u.id], canales: ["whatsapp", "email"] }), (r) => {
+                const env = (r?.whatsapp || 0) + (r?.email || 0);
+                if (env === 0) return { ok: false, t: r?.detalle?.find((x) => x.motivo)?.motivo || "No se pudo enviar el recordatorio." };
+                if ((r?.no_enviados || 0) > 0) return { ok: true, t: `Recordatorio enviado (${env}), ${r.no_enviados} sin canal disponible.` };
+                return "Recordatorio enviado";
+              })}>
                 Enviar recordatorio de pago
               </button>
             )}
@@ -169,7 +186,7 @@ export default function Drawer({ u, api, onClose, onChange, esAdmin, unidades = 
                   <code title={t.uid}>…{ULTIMOS(t.uid)}</code>
                   <span className={`chip-estado ${t.estado}`}>{ETQ_ESTADO[t.estado] || t.estado}</span>
                 </div>
-                <span>{t.formato === "wiegand" ? "Wiegand" : "EPC"} · patente {t.patente || "sin asociar"} · última lectura {COMO_FECHA(t.ultima_lectura)}</span>
+                <span>{t.formato === "wiegand" ? "Wiegand" : t.formato === "rc522" ? "Llavero RC522" : "EPC"} · patente {t.patente || "sin asociar"} · última lectura {COMO_FECHA(t.ultima_lectura)}</span>
                 <div className="acciones-fila">
                   {t.estado !== "activo" && <button type="button" className="mini" disabled={busy} aria-label={`Activar sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.activarTag(t.id), "Sticker activado")}>Activar</button>}
                   {t.estado === "activo" && <button type="button" className="mini" disabled={busy} aria-label={`Marcar perdido el sticker ${ULTIMOS(t.uid)}`} onClick={() => run(() => api.perderTag(t.id, "reportado perdido desde el panel"), "Sticker marcado como perdido: ya no abre")}>Marcar perdido</button>}

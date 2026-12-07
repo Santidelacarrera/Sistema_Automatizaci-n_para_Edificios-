@@ -28,11 +28,12 @@ function Visitas({ api, d, recargar, unidadId }) {
   const [tel, setTel] = useState("");
   const urls = useRef([]);
   const apiRef = useRef(api);
+  const mountedRef = useRef(true);
   apiRef.current = api;
   useEffect(() => {
     apiRef.current.cupos().then(setCupos).catch((x) => setMsg({ ok: false, t: mensajeError(x) }));
   }, [d.visitas_activas.length]);
-  useEffect(() => () => { urls.current.forEach(URL.revokeObjectURL); }, []);
+  useEffect(() => () => { mountedRef.current = false; urls.current.forEach(URL.revokeObjectURL); }, []);
 
   const crear = async (e) => {
     e.preventDefault();
@@ -59,7 +60,15 @@ function Visitas({ api, d, recargar, unidadId }) {
       return;
     }
     setQrBusy(id);
-    try { const u = await api.qrVisita(id); if (u) urls.current.push(u); setQr((q) => ({ ...q, [id]: u })); }
+    try {
+      const u = await api.qrVisita(id);
+      if (!mountedRef.current) {
+        if (u?.startsWith("blob:")) URL.revokeObjectURL(u);
+        return;
+      }
+      if (u) urls.current.push(u);
+      setQr((q) => ({ ...q, [id]: u }));
+    }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setQrBusy(null); }
   };
@@ -110,15 +119,25 @@ function Reservar({ api, recargar, unidadId }) {
   const [espacios, setEspacios] = useState([]);
   const [f, setF] = useState({ espacio_id: "", fecha: hoyISO(), desde: "", hasta: "", asistentes: "" });
   const [dia, setDia] = useState(null);
+  const [errDia, setErrDia] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.espaciosComunes().then(setEspacios).catch((x) => setMsg({ ok: false, t: mensajeError(x) })); }, [api.espaciosComunes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const apiRefR = useRef(api);
+  const diaSeq = useRef(0);
+  apiRefR.current = api;
+  useEffect(() => { apiRefR.current.espaciosComunes().then(setEspacios).catch((x) => setMsg({ ok: false, t: mensajeError(x) })); }, []);
   const esp = espacios.find((e) => String(e.id) === String(f.espacio_id));
   const cargarDia = useCallback(async () => {
-    if (!f.espacio_id || !f.fecha) { setDia(null); return; }
-    try { setDia(await api.disponibilidad(f.espacio_id, f.fecha)); } catch { setDia(null); }
-  }, [f.espacio_id, f.fecha]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { cargarDia(); }, [cargarDia]);
+    const seq = ++diaSeq.current;
+    if (!f.espacio_id || !f.fecha) { setDia(null); setErrDia(""); return; }
+    try {
+      const res = await apiRefR.current.disponibilidad(f.espacio_id, f.fecha);
+      if (seq === diaSeq.current) { setDia(res); setErrDia(""); }
+    } catch (x) {
+      if (seq === diaSeq.current) { setDia(null); setErrDia(mensajeError(x)); }
+    }
+  }, [f.espacio_id, f.fecha]);
+  useEffect(() => { cargarDia(); return () => { diaSeq.current++; }; }, [cargarDia]);
 
   const reservar = async (e) => {
     e.preventDefault();
@@ -131,6 +150,7 @@ function Reservar({ api, recargar, unidadId }) {
     try {
       const r = await api.reservarEspacio({ espacio_id: Number(f.espacio_id), unidad_id: unidadId, desde: `${f.fecha}T${f.desde}`, hasta: `${f.fecha}T${f.hasta}`, asistentes: Number(f.asistentes) || 0 });
       setMsg({ ok: true, t: r.tarifa > 0 ? `Reserva confirmada. Se cargaron ${clp(r.tarifa)} a su gasto común.` : "Reserva confirmada." });
+      setF((prev) => ({ ...prev, desde: "", hasta: "", asistentes: "" }));
       await Promise.all([cargarDia(), recargar()]);
     } catch (x) { setMsg({ ok: false, t: x.detail?.motivos ? x.detail.motivos.join(" ") : mensajeError(x) }); }
     finally { setBusy(false); }
@@ -150,10 +170,11 @@ function Reservar({ api, recargar, unidadId }) {
         <button className="btn" disabled={busy || !f.espacio_id}>Reservar</button>
       </form>
       {esp && <p className="nota">{esp.tarifa ? `Uso: ${clp(esp.tarifa)}, se suma al gasto común. ` : "Sin costo de uso. "}{esp.aforo ? `Máximo ${esp.aforo} personas. ` : ""}{esp.horario ? `Horario permitido: ${esp.horario.desde} a ${esp.horario.hasta}.` : ""}</p>}
+      {errDia && <p role="alert" className="aviso err">{errDia}</p>}
       {dia && (dia.abierto === false ? <p className="vacio">Ese día el espacio no está disponible según el reglamento.</p> : dia.ocupadas.length === 0 ? <p className="nota">El {f.fecha.split("-").reverse().join("-")} está libre todo el día.</p> : (
-        <div className="nota"><p>Ya reservado ese día:</p><ul className="franjas">{dia.ocupadas.map((o, i) => <li key={i}>{fh(o.desde)} a {fh(o.hasta).slice(-5)}</li>)}</ul></div>))}
+        <div className="nota"><p>Ya reservado ese día:</p><ul className="franjas">{dia.ocupadas.map((o, i) => <li key={i}>{fh(o.desde)} a {String(o.hasta).slice(11, 16)}</li>)}</ul></div>))}
       {dia?.bloqueos?.length > 0 && (
-        <div className="nota"><p>Bloqueos por mantención:</p><ul className="franjas">{dia.bloqueos.map((b, i) => <li key={i}>{fh(b.desde)} a {fh(b.hasta).slice(-5)} · {b.motivo}</li>)}</ul></div>)}
+        <div className="nota"><p>Bloqueos por mantención:</p><ul className="franjas">{dia.bloqueos.map((b, i) => <li key={i}>{fh(b.desde)} a {String(b.hasta).slice(11, 16)} · {b.motivo}</li>)}</ul></div>)}
       <Estado msg={msg} />
     </section>
   );
@@ -331,7 +352,7 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
     e.preventDefault();
     if (busyAviso) return;
     setBusyAviso(true); setMsg(null);
-    try { await api.avisarPago({ ...f, unidad_id: unidadId, monto: Number(f.monto) }); setF({ ...f, monto: "", nro_operacion: "" }); setMsg({ ok: true, t: "Aviso enviado. El administrador lo revisa y abona el pago." }); await cargar(); }
+    try { await api.avisarPago({ ...f, unidad_id: unidadId, monto: Number(f.monto) }); setF((prev) => ({ ...prev, monto: "", nro_operacion: "" })); setMsg({ ok: true, t: "Aviso enviado. El administrador lo revisa y abona el pago." }); await cargar(); }
     catch (x) { setMsg({ ok: false, t: mensajeError(x) }); }
     finally { setBusyAviso(false); }
   };
@@ -373,6 +394,8 @@ export default function MiDepto({ api, nombre, onSalir, unidadId, embebido = fal
         const destino = safeUrl(tx.url_pago);
         if (!destino) throw new Error("URL de pasarela inválida.");
         window.location.assign(destino);
+      } else {
+        throw new Error("La pasarela no devolvió una URL de pago.");
       }
     } catch (e) { setPagoMsg({ ok: false, t: mensajeError(e) }); }
     finally { setPagando(false); }

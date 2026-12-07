@@ -261,7 +261,7 @@ def ejecutar_automatizaciones(edificio_id: str, user: Admin, db: Session = Depen
     result = ejecutar(db, edificio_id)
     auditar(db, user, edificio_id, "automatizacion.manual", edificio_id)
     db.commit()
-    if result.get("creadas", 0) > 0:
+    if result.get("creadas", 0) > 0 or result.get("escaladas", 0) > 0:
         cache_invalidate(f"dash:{edificio_id}")
     return result
 
@@ -296,9 +296,9 @@ def registrar_movimiento_contable(edificio_id: str, body: dict, user: Admin, db:
         raise HTTPException(422, "Indique el concepto del movimiento contable")
     fecha = _fecha(body["fecha"], "Fecha") if body.get("fecha") else hoy_local()
     periodo = _periodo(body.get("periodo"), "periodo") if body.get("periodo") else fecha.strftime("%Y-%m")
-    prov_id = _entero(body["proveedor_id"], "proveedor_id") if body.get("proveedor_id") else None
-    doc_id = _entero(body["documento_id"], "documento_id") if body.get("documento_id") else None
-    uni_id = _entero(body["unidad_id"], "unidad_id") if body.get("unidad_id") else None
+    prov_id = _entero(body["proveedor_id"], "proveedor_id") if body.get("proveedor_id") not in (None, "") else None
+    doc_id = _entero(body["documento_id"], "documento_id") if body.get("documento_id") not in (None, "") else None
+    uni_id = _entero(body["unidad_id"], "unidad_id") if body.get("unidad_id") not in (None, "") else None
     if prov_id:
         recurso(db, Proveedor, edificio_id, prov_id)
     if doc_id:
@@ -642,12 +642,15 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
         monto_dec = Decimal(str(monto)).quantize(Decimal("0.01"))
     raw_prov = str(body.get("proveedor") or "").strip().lower()
     proveedor = raw_prov or (payment_gateways.pasarela_disponible()["proveedor"] or settings.payment_gateway_default).lower()
-    orden = f"ED-{edificio_id[:6].upper()}-{u.numero[:6]}-{secrets.token_hex(4).upper()}"[:26]
+    u_id, u_numero = u.id, u.numero
+    orden = f"ED-{edificio_id[:6].upper()}-{u_numero[:6]}-{secrets.token_hex(4).upper()}"[:26]
+    url_retorno = str(body.get("url_retorno") or "")
+    db.commit()  # cierra la lectura antes de la llamada HTTP externa a la pasarela
     tx_info = payment_gateways.crear_transaccion(
-        proveedor, orden, f"sess-{user.residente_id}", monto, "CLP", str(body.get("url_retorno") or "")
+        proveedor, orden, f"sess-{user.residente_id}", monto, "CLP", url_retorno
     )
     tx = TransaccionPasarela(
-        edificio_id=edificio_id, unidad_id=u.id, residente_id=user.residente_id,
+        edificio_id=edificio_id, unidad_id=u_id, residente_id=user.residente_id,
         proveedor=proveedor, idempotencia=idemp, orden_compra=orden,
         token_pasarela=tx_info["token"], monto=monto_dec,
         url_pago=tx_info["url_pago"], estado="iniciada",
@@ -659,7 +662,7 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
         db.rollback()
         previa = db.scalar(select(TransaccionPasarela).where(
             TransaccionPasarela.edificio_id == edificio_id, TransaccionPasarela.idempotencia == idemp))
-        if previa and previa.unidad_id == u.id and (user.rol != Rol.residente or previa.residente_id == user.residente_id):
+        if previa and previa.unidad_id == u_id and (user.rol != Rol.residente or previa.residente_id == user.residente_id):
             return ficha(previa, "id proveedor orden_compra token_pasarela monto estado url_pago pago_id")
         raise HTTPException(409, "Clave de idempotencia ya utilizada") from None
     auditar(db, user, edificio_id, "pasarela.iniciada", tx.id, proveedor=proveedor, monto=monto)
@@ -667,22 +670,45 @@ def iniciar_pago_pasarela(edificio_id: str, body: dict, user: User, db: Session 
     return ficha(tx, "id proveedor orden_compra token_pasarela monto estado url_pago pago_id")
 
 
-def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx, user: User, resultado_sandbox: str = "autorizada",
-                           payment_id: str = "") -> dict:
+def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx_id: int, user: User,
+                           resultado_sandbox: str = "autorizada", payment_id: str = "") -> dict:
+    from ..operations_models import TransaccionPasarela
     from ..services import payment_gateways
+    edificio(db, user, edificio_id)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
+    tx = db.scalar(select(TransaccionPasarela).where(
+        TransaccionPasarela.edificio_id == edificio_id,
+        TransaccionPasarela.id == tx_id,
+    ))
+    if not tx:
+        raise HTTPException(404, "Transacción no existe")
     if user.rol == Rol.residente:
         yo = db.get(Residente, user.residente_id)
-        if tx.unidad_id != yo.unidad_id:
+        if not yo or tx.unidad_id != yo.unidad_id:
             raise HTTPException(404, "Transacción no existe")
     if tx.estado == "autorizada":
         return ficha(tx, "id proveedor orden_compra token_pasarela monto estado codigo_autorizacion pago_id")
     if tx.estado != "iniciada":
         raise HTTPException(409, f"La transacción ya fue {tx.estado}")
-    payment_gateways.confirmar_y_liquidar(
-        db, tx, resultado_sandbox=resultado_sandbox, actor_id=user.residente_id, payment_id=payment_id,
+    prov, tok_pas, monto_val, orden_val = tx.proveedor, tx.token_pasarela, float(tx.monto), tx.orden_compra
+    db.commit()  # libera lectura antes de la llamada HTTP de hasta 15 s (sin bloquear edificios FOR UPDATE)
+    res = payment_gateways.confirmar_transaccion(
+        prov, tok_pas, monto_val, resultado_sandbox, orden_compra=orden_val, payment_id=payment_id,
     )
+    edificio(db, user, edificio_id, True)
+    tx = db.scalar(select(TransaccionPasarela).where(
+        TransaccionPasarela.edificio_id == edificio_id,
+        TransaccionPasarela.id == tx_id,
+    ).with_for_update())
+    if not tx:
+        raise HTTPException(404, "Transacción no existe")
+    if tx.estado == "autorizada":
+        db.rollback()
+        return ficha(tx, "id proveedor orden_compra token_pasarela monto estado codigo_autorizacion pago_id")
+    if tx.estado != "iniciada":
+        raise HTTPException(409, f"La transacción ya fue {tx.estado}")
+    payment_gateways.aplicar_confirmacion(db, tx, res, actor_id=user.residente_id)
     auditar(db, user, edificio_id, f"pasarela.{tx.estado}", tx.id, pago_id=tx.pago_id)
     db.commit()
     cache_invalidate(f"dash:{edificio_id}")
@@ -692,7 +718,7 @@ def _confirmar_tx_pasarela(db: Session, edificio_id: str, tx, user: User, result
 @router.post("/edificios/{edificio_id}/pagos/pasarela/confirmar-token")
 def confirmar_pago_por_token(edificio_id: str, body: dict, user: User, db: Session = Depends(get_db)):
     from ..operations_models import TransaccionPasarela
-    edificio(db, user, edificio_id, True)
+    edificio(db, user, edificio_id)
     if user.rol == Rol.conserje:
         raise HTTPException(403, "Permisos insuficientes")
     token = str(body.get("token") or body.get("token_ws") or body.get("preference_id") or body.get("payment_id") or "").strip()
@@ -705,32 +731,22 @@ def confirmar_pago_por_token(edificio_id: str, body: dict, user: User, db: Sessi
         tx = db.scalar(select(TransaccionPasarela).where(
             TransaccionPasarela.edificio_id == edificio_id,
             TransaccionPasarela.token_pasarela == token,
-        ).with_for_update())
+        ))
     if not tx and orden:
         tx = db.scalar(select(TransaccionPasarela).where(
             TransaccionPasarela.edificio_id == edificio_id,
             TransaccionPasarela.orden_compra == orden,
-        ).with_for_update())
+        ))
     if not tx:
         raise HTTPException(404, "Transacción no existe")
     return _confirmar_tx_pasarela(
-        db, edificio_id, tx, user, str(body.get("resultado_sandbox") or "autorizada"), payment_id=pay_id,
+        db, edificio_id, tx.id, user, str(body.get("resultado_sandbox") or "autorizada"), payment_id=pay_id,
     )
 
 
 @router.post("/edificios/{edificio_id}/pagos/pasarela/{tx_id}/confirmar")
 def confirmar_pago_pasarela(edificio_id: str, tx_id: int, body: dict, user: User, db: Session = Depends(get_db)):
-    from ..operations_models import TransaccionPasarela
-    edificio(db, user, edificio_id, True)
-    if user.rol == Rol.conserje:
-        raise HTTPException(403, "Permisos insuficientes")
-    tx = db.scalar(select(TransaccionPasarela).where(
-        TransaccionPasarela.edificio_id == edificio_id,
-        TransaccionPasarela.id == tx_id,
-    ).with_for_update())
-    if not tx:
-        raise HTTPException(404, "Transacción no existe")
-    return _confirmar_tx_pasarela(db, edificio_id, tx, user, str(body.get("resultado_sandbox") or "autorizada"))
+    return _confirmar_tx_pasarela(db, edificio_id, tx_id, user, str(body.get("resultado_sandbox") or "autorizada"))
 
 
 @router.get("/edificios/{edificio_id}/ia/analisis")
@@ -781,7 +797,11 @@ def actualizar_mi_perfil(edificio_id: str, body: dict, request: Request, user: U
             raise HTTPException(422, "Nombre inválido")
         r.nombre = nom
     if "email" in body and body["email"] is not None:
-        em = str(body["email"]).strip()
+        if not isinstance(body["email"], str):
+            raise HTTPException(422, "Correo inválido")
+        em = body["email"].strip()
+        if not em and r.password_hash:
+            raise HTTPException(422, "Correo no puede quedar vacío para una cuenta con contraseña")
         if em and not validacion.email_valido(em):
             raise HTTPException(422, "Correo inválido")
         if em and db.scalar(select(Residente.id).where(
@@ -793,24 +813,30 @@ def actualizar_mi_perfil(edificio_id: str, body: dict, request: Request, user: U
             raise HTTPException(409, "Ese correo ya está registrado en el edificio")
         r.email = em
     if "telefono" in body and body["telefono"] is not None:
-        tel = str(body["telefono"]).strip()
+        if not isinstance(body["telefono"], str):
+            raise HTTPException(422, "Teléfono inválido")
+        tel = body["telefono"].strip()
         if tel and not validacion.telefono_valido(tel):
             raise HTTPException(422, "Teléfono inválido")
         r.telefono = validacion.telefono_normalizar(tel) if tel else ""
-    if body.get("password"):
+    if body.get("password") is not None and body.get("password") != "":
+        if not isinstance(body["password"], str) or (
+            body.get("password_actual") is not None and not isinstance(body.get("password_actual"), str)
+        ):
+            raise HTTPException(422, "Contraseña inválida")
         ip = _ip(request)
         clave_pw = f"perfil_pw:{r.id}"
         espera = _bloqueado(db, clave_pw, ip)
         if espera:
             raise HTTPException(429, f"Demasiados intentos fallidos. Intente en {espera} minuto(s).",
                                 headers={"Retry-After": str(espera * 60)})
-        actual = str(body.get("password_actual") or "")
+        actual = body.get("password_actual") or ""
         if not actual or not r.password_hash or not verify_password(actual, r.password_hash):
             db.add(IntentoLogin(clave=clave_pw, ip=ip, exitoso=False))
             db.commit()
             raise HTTPException(401, "Contraseña actual incorrecta")
         db.execute(delete(IntentoLogin).where(IntentoLogin.clave == clave_pw, IntentoLogin.exitoso.is_(False)))
-        pw = str(body["password"])
+        pw = body["password"]
         if len(pw) < 8 or len(pw) > 1024:
             raise HTTPException(422, "La contraseña debe tener entre 8 y 1024 caracteres")
         r.password_hash = hash_password(pw)
@@ -1172,7 +1198,8 @@ def historial_forense_accesos(edificio_id: str, user: Admin, token: str | None =
         q = q.where(AccesoLog.permitido.is_(permitido))
     rows = db.scalars(q.order_by(AccesoLog.id.desc()).offset(max(0, offset)).limit(min(500, max(1, limit)))).all()
     return [{"id": a.id, "token": a.token, "punto": a.punto, "fuente": a.fuente,
-             "permitido": a.permitido, "motivo": a.motivo, "creado": a.creado.isoformat()} for a in rows]
+             "permitido": a.permitido, "motivo": a.motivo,
+             "creado": (a.creado.isoformat() + "Z") if a.creado else None} for a in rows]
 
 
 @router.get("/edificios/{edificio_id}/eventos/resumen")

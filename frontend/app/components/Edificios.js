@@ -1,12 +1,20 @@
 import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Vista del superadmin: un renglón por edificio con su estado de cobranza. "Abrir" cambia el edificio activo.
 export default function Edificios({ lista, activo, onAbrir, error, onCrear, onEditar }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [confirmar, setConfirmar] = useState(null);
+  const confirmarRef = useRef(null);
+  useEffect(() => {
+    if (!confirmar) return undefined;
+    confirmarRef.current?.focus();
+    const onKey = (e) => { if (e.key === "Escape") setConfirmar(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmar]);
   const crear = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -29,7 +37,7 @@ export default function Edificios({ lista, activo, onAbrir, error, onCrear, onEd
         <button className="btn" disabled={busy}>Crear edificio</button>
       </form>}
       {msg && <p role={msg.ok ? "status" : "alert"} className={`aviso ${msg.ok ? "ok" : "err"}`}>{msg.t}</p>}
-      {confirmar && <div className="confirmar" role="alertdialog" aria-label="Confirmar suspensión" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(null); }}><p>Suspender {confirmar.nombre} impedirá el acceso a sus usuarios y lectores.</p>
+      {confirmar && <div ref={confirmarRef} tabIndex={-1} className="confirmar" role="alertdialog" aria-label="Confirmar suspensión" onKeyDown={(e) => { if (e.key === "Escape") setConfirmar(null); }}><p>Suspender {confirmar.nombre} impedirá el acceso a sus usuarios y lectores.</p>
         <button type="button" className="btn peligro" disabled={busy} onClick={async () => { if (busy) return; setBusy(true); try { await onEditar(confirmar.id, { activo: false }); setConfirmar(null); } catch (x) { setMsg({ ok: false, t: mensajeError(x) }); } finally { setBusy(false); } }}>Confirmar suspensión</button>
         <button type="button" className="btn sec" onClick={() => setConfirmar(null)}>Cancelar</button></div>}
       {!error && lista.length === 0 && <p className="vacio">Cargando edificios…</p>}

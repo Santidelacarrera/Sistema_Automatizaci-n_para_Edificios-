@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiHasBackend, cerrarSesion, client, confirmarMfa, confirmarRecuperacion, crearEdificio, demoSession, editarEdificio, listarEdificios, login, prepararMfa, session, solicitarRecuperacion } from "../lib/api";
 import { mensajeError } from "../lib/validar";
 import Operaciones from "./components/Operaciones";
@@ -107,8 +107,8 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
   const [edificioId, setEdificioId] = useState(sesionInicial.edificio_id);
   const [edificios, setEdificios] = useState([]);
   const [errEdificios, setErrEdificios] = useState("");
-  const sess = { ...sesionInicial, edificio_id: edificioId };
-  const api = client(sess);
+  const sess = useMemo(() => ({ ...sesionInicial, edificio_id: edificioId }), [sesionInicial, edificioId]);
+  const api = useMemo(() => client(sess), [sess]);
   const [vista, setVista] = useState("fachada");
   const [data, setData] = useState(null);
   const [accesos, setAccesos] = useState([]);
@@ -183,7 +183,11 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
   }, [edificioId, sess.demo, sess.token, cargar]);
 
   // Al cambiar de sección se refresca al tiro: el portón y la cobranza no deben mostrar datos de hace 10 s.
-  useEffect(() => { cargar(); }, [vista]); // eslint-disable-line react-hooks/exhaustive-deps
+  const primeraVista = useRef(true);
+  useEffect(() => {
+    if (primeraVista.current) { primeraVista.current = false; return; }
+    cargar();
+  }, [vista]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!ES_SUPERADMIN(sesionInicial)) return;
@@ -298,9 +302,9 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
         {vista === "reservas" && PUEDE_ADMIN(sess) && <Reservas key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "finanzas" && PUEDE_ADMIN(sess) && <Finanzas key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "comunidad" && <Comunidad key={edificioId} api={api} data={data} esAdmin={PUEDE_ADMIN(sess)} onChange={cargar} />}
-        {vista === "admin" && PUEDE_ADMIN(sess) && <Administracion key={edificioId} api={api} data={data} />}
+        {vista === "admin" && PUEDE_ADMIN(sess) && <Administracion key={edificioId} api={api} data={data} onChange={cargar} />}
         {vista === "operaciones" && !sess.demo && <Operaciones key={edificioId} api={api} esAdmin={PUEDE_ADMIN(sess)} unidades={data.unidades} onChange={cargar} />}
-        {vista === "comercial" && ES_SUPERADMIN(sesionInicial) && <Comercial sess={sesionInicial} edificios={edificios} />}
+        {vista === "comercial" && ES_SUPERADMIN(sesionInicial) && <Comercial sess={sesionInicial} edificios={edificios} onEdificiosChange={async () => setEdificios(await listarEdificios(sesionInicial))} />}
         {vista === "edificios" && ES_SUPERADMIN(sesionInicial) && <Edificios lista={edificios} activo={edificioId} onAbrir={abrirEdificio} error={errEdificios}
           onCrear={async (body) => { await crearEdificio(sesionInicial, body); setEdificios(await listarEdificios(sesionInicial)); }}
           onEditar={async (id, body) => { await editarEdificio(sesionInicial, id, body); setEdificios(await listarEdificios(sesionInicial)); }} />}
@@ -315,7 +319,8 @@ export default function Page() {
   const [tema, setTema] = useState("claro");
   useEffect(() => {
     setSess(session.get());
-    const saved = typeof window !== "undefined" ? window.localStorage.getItem("fachada_tema") : null;
+    let saved = null;
+    try { saved = typeof window !== "undefined" ? window.localStorage.getItem("fachada_tema") : null; } catch {}
     if (saved === "oscuro") setTema("oscuro");
   }, []);
   useEffect(() => {
@@ -326,13 +331,14 @@ export default function Page() {
   const alternarTema = () => {
     setTema((t) => {
       const siguiente = t === "oscuro" ? "claro" : "oscuro";
-      if (typeof window !== "undefined") window.localStorage.setItem("fachada_tema", siguiente);
+      try { if (typeof window !== "undefined") window.localStorage.setItem("fachada_tema", siguiente); } catch {}
       return siguiente;
     });
   };
   const entrar = (s) => { session.set(s); setSess(s); };
   const salir = async () => { try { await cerrarSesion(sess); } catch { /* Sesión local siempre se cierra; el servidor puede estar desconectado. */ } finally { session.clear(); setSess(null); } };
+  const apiResidente = useMemo(() => (sess && !sess.demo && sess.rol === "residente" ? client(sess) : null), [sess]);
   if (sess === undefined) return null;
-  if (sess && !sess.demo && sess.rol === "residente") return <MiDepto api={client(sess)} nombre={sess.nombre} onSalir={salir} tema={tema} alternarTema={alternarTema} />;
+  if (apiResidente) return <MiDepto api={apiResidente} nombre={sess.nombre} onSalir={salir} tema={tema} alternarTema={alternarTema} />;
   return sess ? <Panel sess={sess} onSalir={salir} tema={tema} alternarTema={alternarTema} /> : <Login onOk={entrar} />;
 }

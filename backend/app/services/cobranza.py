@@ -32,17 +32,23 @@ def texto_recordatorio(nombre: str, numero: str, deuda: float, codigo: str, extr
 def enviar_recordatorios(db: Session, ed: Edificio, unidad_ids: list[int] | None,
                          canales: list[str], extra: str = "") -> dict:
     """Avisa a cada residente con saldo. Devuelve el resultado de cada envío, con su motivo si no salió."""
+    from collections import defaultdict
     from .. import tasks
     detalle, unidades, sin_contacto = [], 0, []
     contadores = {"whatsapp": 0, "email": 0}
-    for m in morosos(db, ed.id):
-        if unidad_ids is not None and m["unidad_id"] not in unidad_ids:
-            continue
+    filtro_uids = set(unidad_ids) if unidad_ids is not None else None
+    morosos_lista = [m for m in morosos(db, ed.id) if filtro_uids is None or m["unidad_id"] in filtro_uids]
+    uids_target = [m["unidad_id"] for m in morosos_lista]
+    res_por_unidad: dict[int, list[Residente]] = defaultdict(list)
+    if uids_target:
+        for r in db.scalars(select(Residente).where(
+            Residente.edificio_id == ed.id, Residente.unidad_id.in_(uids_target), Residente.activo.is_(True)
+        )):
+            res_por_unidad[r.unidad_id].append(r)
+    for m in morosos_lista:
         unidades += 1
         alguno_ok = False
-        for r in db.scalars(select(Residente).where(
-            Residente.edificio_id == ed.id, Residente.unidad_id == m["unidad_id"], Residente.activo.is_(True)
-        )):
+        for r in res_por_unidad.get(m["unidad_id"], ()):
             msg = texto_recordatorio(r.nombre, m["numero"], m["deuda"], m["codigo_cobro"], extra)
             if "whatsapp" in canales:
                 res = whatsapp.enviar(r.telefono, msg)

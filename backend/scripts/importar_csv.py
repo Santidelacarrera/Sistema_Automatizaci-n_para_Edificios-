@@ -51,7 +51,7 @@ class Reporte:
 
 
 def _normalizar_cabeceras(fila: dict) -> dict:
-    return {(k or "").strip().lower(): (v or "").strip() for k, v in fila.items()}
+    return {(k or "").strip().lower(): (v.strip() if isinstance(v, str) else "") for k, v in fila.items() if k is not None}
 
 
 def _detectar_separador(texto: str) -> str:
@@ -65,7 +65,17 @@ def leer_filas(texto: str) -> tuple[list[tuple[int, dict]], list[tuple[int, str]
     lector = csv.DictReader(io.StringIO(texto), delimiter=_detectar_separador(texto))
     if not lector.fieldnames or "numero" not in [c.strip().lower() for c in lector.fieldnames]:
         return [], [(1, "La cabecera debe incluir la columna 'numero'")]
-    return [(lector.line_num, _normalizar_cabeceras(f)) for f in lector if any(f.values())], []
+    filas, errores = [], []
+    for f in lector:
+        if None in f:
+            extras = [x for x in (f.get(None) or []) if isinstance(x, str) and x.strip()]
+            if extras:
+                errores.append((lector.line_num, "La fila tiene columnas extra fuera de la cabecera"))
+                continue
+        norm = _normalizar_cabeceras(f)
+        if any(norm.values()):
+            filas.append((lector.line_num, norm))
+    return filas, errores
 
 
 def _unidad_fila(fila: dict, eid: str, linea: int, rep: Reporte) -> dict | None:

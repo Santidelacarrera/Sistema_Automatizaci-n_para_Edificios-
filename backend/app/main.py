@@ -107,7 +107,7 @@ app.add_middleware(
         "Authorization", "Content-Type", "X-Device-Key", "X-Request-Id",
         "X-Webhook-Token", "X-Signature", "X-Webhook-Signature", "X-Hub-Signature-256",
     ],
-    expose_headers=["X-Request-Id"],
+    expose_headers=["X-Request-Id", "Content-Disposition"],
 )
 app.include_router(devices.router)
 app.include_router(iot.device_router)
@@ -203,11 +203,34 @@ async def ws_edificio(websocket: WebSocket, edificio_id: str, token: str | None 
         if user.residente_id:
             res = db.get(Residente, user.residente_id)
             unidad_id = res.unidad_id if res else None
-    await realtime_manager.conectar(edificio_id, websocket, rol=user.rol.value, unidad_id=unidad_id)
+    if user.residente_id and realtime_manager.activos_usuario(user.residente_id) >= 10:
+        await websocket.close(code=4429)
+        return
+    await realtime_manager.conectar(
+        edificio_id, websocket, rol=user.rol.value, unidad_id=unidad_id, residente_id=user.residente_id,
+    )
     try:
         await websocket.send_json({"tipo": "conectado", "edificio_id": edificio_id})
         while True:
-            msg = await websocket.receive_text()
+            try:
+                msg = await asyncio.wait_for(websocket.receive_text(), timeout=60)
+            except asyncio.TimeoutError:
+                msg = None
+            if msg is not None and len(msg) > 4096:
+                await websocket.close(code=1009)
+                break
+            # Revalida expiración, revocación y estado activo del edificio en el latido o ping.
+            if msg is None or msg == "ping":
+                with SessionLocal() as db:
+                    try:
+                        autenticar_token(token, db)
+                        ed_act = db.get(Edificio, edificio_id)
+                        if not ed_act or (not ed_act.activo and user.rol != Rol.superadmin):
+                            await websocket.close(code=4403)
+                            break
+                    except HTTPException as exc:
+                        await websocket.close(code=4403 if exc.status_code == 403 else 4401)
+                        break
             if msg == "ping":
                 await websocket.send_json({"tipo": "pong"})
     except WebSocketDisconnect:

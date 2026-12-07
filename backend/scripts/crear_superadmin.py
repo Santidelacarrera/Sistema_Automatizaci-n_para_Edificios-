@@ -1,6 +1,6 @@
 """Crea un superadmin (ve y administra todos los edificios). Requiere el edificio base ya cargado.
 
-    python scripts/crear_superadmin.py --edificio edificio_a --nombre "Soporte" --rut 12345678-5 \
+    python scripts/crear_superadmin.py --edificio edificio_a --unidad 101 --nombre "Soporte" --rut 12345678-5 \
         --email soporte@empresa.cl            (contraseña por SUPERADMIN_PASSWORD o pedida al generar)
 """
 import argparse

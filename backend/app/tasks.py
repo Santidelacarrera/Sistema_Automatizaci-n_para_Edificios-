@@ -37,14 +37,18 @@ def entregar_outbox():
 def automatizaciones():
     from sqlalchemy import select
     from .services.automation import ejecutar
+    from .services.cache import cache_invalidate
     with SessionLocal() as db:
         ids = db.scalars(select(Edificio.id).where(Edificio.activo.is_(True))).all()
     resultado = {}
     for eid in ids:
         with SessionLocal() as db:
             try:
-                resultado[eid] = ejecutar(db, eid)
+                res = ejecutar(db, eid)
+                resultado[eid] = res
                 db.commit()
+                if res.get("creadas", 0) > 0 or res.get("escaladas", 0) > 0:
+                    cache_invalidate(f"dash:{eid}")
             except Exception:
                 db.rollback()
                 log.exception("Error ejecutando automatizaciones en %s", eid)

@@ -16,3 +16,4 @@ firmware/esp32/config_local.py
 .env.bak
 *.env.bak
 config_local.py
+supabase_setup_4_edificios.sql

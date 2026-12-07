@@ -155,8 +155,9 @@ def aplicar_intereses(db: Session, edificio_id: str, periodo: str, tasa_mensual_
             ~Cargo.categoria.in_(("intereses_multas", "multa")))
         .group_by(Cargo.unidad_id)).all()
     generados, omitidos, total = 0, 0, 0.0
+    ya_tienen = set(db.scalars(select(Cargo.unidad_id).where(Cargo.edificio_id == edificio_id, Cargo.concepto == concepto)))
     for uid, capital in filas:
-        if db.scalar(select(Cargo.id).where(Cargo.unidad_id == uid, Cargo.concepto == concepto)):
+        if uid in ya_tienen:
             omitidos += 1
             continue
         interes = _redondear(float(capital) * tasa_mensual_pct / 100)

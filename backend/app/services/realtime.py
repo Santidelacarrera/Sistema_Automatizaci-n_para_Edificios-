@@ -13,20 +13,28 @@ class ConnectionManager:
     def __init__(self) -> None:
         self._salas: dict[str, set[WebSocket]] = defaultdict(set)
         self._meta: dict[WebSocket, tuple[str | None, int | None]] = {}
+        self._usuarios: dict[WebSocket, int] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def set_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
         self._loop = loop
 
+    def activos_usuario(self, residente_id: int) -> int:
+        return sum(1 for rid in self._usuarios.values() if rid == residente_id)
+
     async def conectar(
-        self, edificio_id: str, ws: WebSocket, *, rol: str | None = None, unidad_id: int | None = None,
+        self, edificio_id: str, ws: WebSocket, *, rol: str | None = None,
+        unidad_id: int | None = None, residente_id: int | None = None,
     ) -> None:
         await ws.accept()
         self._salas[edificio_id].add(ws)
         self._meta[ws] = (rol, unidad_id)
+        if residente_id is not None:
+            self._usuarios[ws] = residente_id
 
     def desconectar(self, edificio_id: str, ws: WebSocket) -> None:
         self._meta.pop(ws, None)
+        self._usuarios.pop(ws, None)
         sala = self._salas.get(edificio_id)
         if not sala:
             return

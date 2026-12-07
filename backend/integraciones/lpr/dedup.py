@@ -54,10 +54,12 @@ class DedupMemoria:
 class DedupRedis:
     def __init__(self, cliente, ventana_segundos: int, edificio_id: str):
         self.r = cliente
-        self.ventana = max(1, int(ventana_segundos))
+        self.ventana = max(0, int(ventana_segundos))
         self.prefijo = f"{PREFIJO}{edificio_id}:"
 
     def reclamar(self, patente: str) -> bool:
+        if self.ventana == 0:
+            return True
         try:
             return bool(self.r.set(self.prefijo + patente, "1", nx=True, ex=self.ventana))
         except Exception as e:  # Redis caído: no bloquear, el backend decide

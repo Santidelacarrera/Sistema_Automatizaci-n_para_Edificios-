@@ -380,9 +380,9 @@ CREATE TABLE encomiendas (
     FOREIGN KEY(entregada_por_id) REFERENCES residentes (id)
 );
 
-CREATE INDEX ix_encomiendas_edificio_id ON encomiendas (edificio_id);
-
 CREATE INDEX ix_encomiendas_unidad_id ON encomiendas (unidad_id);
+
+CREATE INDEX ix_encomiendas_edificio_id ON encomiendas (edificio_id);
 
 CREATE INDEX ix_encomiendas_estado ON encomiendas (estado);
 
@@ -406,11 +406,11 @@ CREATE TABLE avisos_pago (
     FOREIGN KEY(residente_id) REFERENCES residentes (id)
 );
 
-CREATE INDEX ix_avisos_pago_estado ON avisos_pago (estado);
+CREATE INDEX ix_avisos_pago_edificio_id ON avisos_pago (edificio_id);
 
 CREATE INDEX ix_avisos_pago_unidad_id ON avisos_pago (unidad_id);
 
-CREATE INDEX ix_avisos_pago_edificio_id ON avisos_pago (edificio_id);
+CREATE INDEX ix_avisos_pago_estado ON avisos_pago (estado);
 
 UPDATE alembic_version SET version_num='0006_comunidad' WHERE alembic_version.version_num = '0005_conversaciones_wa';
 
@@ -1443,6 +1443,100 @@ CREATE INDEX ix_auditoria_consultas_ia_edificio_id ON auditoria_consultas_ia (ed
 CREATE INDEX ix_auditoria_consultas_ia_residente_id ON auditoria_consultas_ia (residente_id);
 
 UPDATE alembic_version SET version_num='0016_motor_qa_memoria' WHERE alembic_version.version_num = '0015_obs_org_cotiz_regl';
+
+-- Running upgrade 0016_motor_qa_memoria -> 0017_indices_produccion
+
+ALTER TABLE cobros_saas DROP CONSTRAINT cobros_saas_edificio_id_periodo_key;
+
+CREATE UNIQUE INDEX uq_cobros_saas_edificio_periodo_activo ON cobros_saas (edificio_id, periodo) WHERE estado <> 'anulado';
+
+CREATE INDEX ix_residentes_edificio_unidad ON residentes (edificio_id, unidad_id);
+
+CREATE INDEX ix_residentes_edificio_email ON residentes (edificio_id, email);
+
+CREATE UNIQUE INDEX ix_tags_uid ON tags (uid);
+
+CREATE INDEX ix_tags_unidad_tipo_estado ON tags (unidad_id, tipo, estado);
+
+CREATE INDEX ix_visitas_no_show ON visitas (estado, desde);
+
+CREATE INDEX ix_visitas_edificio_estado_hasta ON visitas (edificio_id, estado, hasta);
+
+CREATE INDEX ix_visitas_edificio_patente ON visitas (edificio_id, patente);
+
+CREATE INDEX ix_visitas_unidad_id ON visitas (unidad_id);
+
+CREATE INDEX ix_reservas_espacio_slot ON reservas_espacio (espacio_id, estado, desde, hasta);
+
+CREATE INDEX ix_reservas_espacio_unidad_espacio_desde ON reservas_espacio (unidad_id, espacio_id, desde);
+
+CREATE INDEX ix_reservas_espacio_edificio_hasta ON reservas_espacio (edificio_id, hasta);
+
+CREATE INDEX ix_cargos_edificio_saldo_venc ON cargos (edificio_id, saldo, vencimiento);
+
+CREATE INDEX ix_cargos_edificio_periodo ON cargos (edificio_id, periodo);
+
+CREATE INDEX ix_cargos_unidad_saldo_periodo ON cargos (unidad_id, saldo, periodo);
+
+CREATE INDEX ix_pagos_edificio_unidad_id ON pagos (edificio_id, unidad_id, id);
+
+CREATE INDEX ix_pagos_edificio_fecha ON pagos (edificio_id, fecha);
+
+CREATE INDEX ix_eventos_edificio_id_pk ON eventos (edificio_id, id);
+
+CREATE INDEX ix_eventos_edificio_tipo_id ON eventos (edificio_id, tipo, id);
+
+CREATE INDEX ix_eventos_creado ON eventos (creado);
+
+CREATE INDEX ix_accesos_log_antirrebote ON accesos_log (edificio_id, punto, token, creado);
+
+CREATE INDEX ix_accesos_log_edificio_id_pk ON accesos_log (edificio_id, id);
+
+CREATE INDEX ix_accesos_log_creado ON accesos_log (creado);
+
+CREATE INDEX ix_lecturas_pendientes_edificio_creado ON lecturas_pendientes (edificio_id, creado);
+
+CREATE INDEX ix_lecturas_pendientes_creado ON lecturas_pendientes (creado);
+
+CREATE INDEX ix_intentos_login_clave_exitoso_creado ON intentos_login (clave, exitoso, creado);
+
+CREATE INDEX ix_intentos_login_ip_exitoso_creado ON intentos_login (ip, exitoso, creado);
+
+CREATE INDEX ix_notificaciones_outbox ON notificaciones (estado, proximo_intento, id);
+
+CREATE INDEX ix_notificaciones_inbox ON notificaciones (edificio_id, residente_id, canal, id);
+
+CREATE INDEX ix_notificaciones_creado ON notificaciones (creado);
+
+CREATE INDEX ix_incidencias_edificio_estado_id ON incidencias (edificio_id, estado, id);
+
+CREATE INDEX ix_incidencias_edificio_autor_id ON incidencias (edificio_id, autor_id, id);
+
+CREATE INDEX ix_incidencias_edificio_unidad_id ON incidencias (edificio_id, unidad_id);
+
+CREATE INDEX ix_comandos_acceso_disp_estado_id ON comandos_acceso (dispositivo_id, estado, id);
+
+CREATE INDEX ix_comandos_acceso_expira ON comandos_acceso (expira);
+
+CREATE INDEX ix_tokens_recuperacion_expira ON tokens_recuperacion (expira);
+
+CREATE INDEX ix_adjuntos_op_edificio_entidad_id ON adjuntos_operacion (edificio_id, entidad, entidad_id, id);
+
+CREATE INDEX ix_adjuntos_op_entidad_creado ON adjuntos_operacion (entidad, creado);
+
+CREATE INDEX ix_registros_porteria_edificio_id_pk ON registros_porteria (edificio_id, id);
+
+CREATE INDEX ix_registros_porteria_entrada ON registros_porteria (entrada);
+
+CREATE INDEX ix_errores_log_creado ON errores_log (creado);
+
+CREATE INDEX ix_auditoria_ia_edificio_id_pk ON auditoria_consultas_ia (edificio_id, id);
+
+CREATE INDEX ix_auditoria_ia_creado ON auditoria_consultas_ia (creado);
+
+CREATE INDEX ix_sesiones_memoria_actualizado ON sesiones_memoria (actualizado);
+
+UPDATE alembic_version SET version_num='0017_indices_produccion' WHERE alembic_version.version_num = '0016_motor_qa_memoria';
 
 COMMIT;
 

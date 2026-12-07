@@ -15,10 +15,10 @@ def ejecutar(db, edificio_id, hoy=None):
     ed = bloquear_edificio(db, edificio_id)
     cfg = db.get(AutomatizacionConfig, edificio_id)
     if not ed or not ed.activo or (cfg and not cfg.activa):
-        return {"creadas": 0, "alertas": 0, "desactivada": True}
+        return {"creadas": 0, "alertas": 0, "escaladas": 0, "desactivada": True}
     admins = administradores(db, edificio_id)
     limite = cfg.max_notificaciones if cfg else 100
-    creadas, alertas = 0, 0
+    creadas, alertas, escaladas = 0, 0, 0
     # Todo destinatario cuenta para el límite; sólo un aviso app por clave y día.
     def avisar(destinatarios, titulo, texto, clave):
         nonlocal alertas
@@ -79,6 +79,7 @@ def ejecutar(db, edificio_id, hoy=None):
                 inc.version += 1
                 inc.actualizado = utcnow()
                 escalado = True
+                escaladas += 1
             antes = alertas
             avisar(admins, "Incidencia requiere atención", inc.titulo, f"inc:{inc.id}:escalar:{hoy}")
             if escalado or alertas > antes:
@@ -101,6 +102,6 @@ def ejecutar(db, edificio_id, hoy=None):
                                                         Residente.activo.is_(True))):
                 avisar([r], "Gastos comunes pendientes", "Tiene cargos vencidos. Consulte su estado de cuenta.",
                        f"deuda:{r.unidad_id}:{hoy}")
-    db.add(Evento(edificio_id=edificio_id, tipo="automatizacion.ejecutada", payload={"creadas": creadas, "alertas": alertas}))
+    db.add(Evento(edificio_id=edificio_id, tipo="automatizacion.ejecutada", payload={"creadas": creadas, "alertas": alertas, "escaladas": escaladas}))
     db.flush()
-    return {"creadas": creadas, "alertas": alertas, "desactivada": False}
+    return {"creadas": creadas, "alertas": alertas, "escaladas": escaladas, "desactivada": False}

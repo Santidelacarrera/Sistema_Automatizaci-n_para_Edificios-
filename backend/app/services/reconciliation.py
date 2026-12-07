@@ -1,4 +1,5 @@
 """Conciliación bancaria automática: match por RUT o código de cobro (regex)."""
+from collections import defaultdict
 import hashlib
 import io
 import re
@@ -171,22 +172,77 @@ def pago_sin_match_para(db: Session, edificio_id: str, nro_operacion: str, monto
 def conciliar(db: Session, edificio_id: str, movimientos: list[dict]) -> dict:
     bloquear_edificio(db, edificio_id)
     res = {"conciliados": [], "sin_match": [], "duplicados": 0, "ya_abonados_por_aviso": 0}
+    if not movimientos:
+        return res
+
+    raw_ids = [m["id"] for m in movimientos]
+    ya_ref = set(db.scalars(select(Pago.ref_banco).where(
+        Pago.edificio_id == edificio_id, Pago.ref_banco.in_(raw_ids))))
+
+    unidades_list = db.scalars(select(Unidad).where(Unidad.edificio_id == edificio_id)).all()
+    unidades_by_id = {u.id: u for u in unidades_list}
+    unidades_by_codigo = {u.codigo_cobro.upper(): u for u in unidades_list}
+    unidad_by_rut: dict[str, Unidad] = {}
+    for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id).order_by(Residente.activo.desc())):
+        rn = normalizar_rut(r.rut)
+        if rn not in unidad_by_rut and r.unidad_id in unidades_by_id:
+            unidad_by_rut[rn] = unidades_by_id[r.unidad_id]
+
+    avisos_by_cent: dict[int, list[AvisoPago]] = defaultdict(list)
+    for a in db.scalars(select(AvisoPago).where(AvisoPago.edificio_id == edificio_id, AvisoPago.estado == "aprobado")):
+        avisos_by_cent[int(round(float(a.monto) * 100))].append(a)
+
+    orig_por_ref: dict[str, Pago] = {
+        p.ref_banco: p
+        for p in db.scalars(select(Pago).where(
+            Pago.edificio_id == edificio_id, Pago.ref_banco.like("aviso:%"), Pago.revertido.is_(False)))
+    }
+    cartola_por_unidad: dict[int, list[Pago]] = defaultdict(list)
+    for p in db.scalars(select(Pago).where(
+        Pago.edificio_id == edificio_id, Pago.conciliado.is_(True),
+        Pago.revertido.is_(False), Pago.duplicado_de_id.is_(None), ~Pago.ref_banco.like("aviso:%"),
+    )):
+        if p.unidad_id is not None:
+            cartola_por_unidad[p.unidad_id].append(p)
+
     for m in movimientos:
-        if db.scalar(select(Pago.id).where(Pago.edificio_id == edificio_id, Pago.ref_banco == m["id"])):
+        if m["id"] in ya_ref:
             res["duplicados"] += 1  # idempotente: la misma cartola dos veces no duplica abonos
             continue
-        aviso = aviso_aprobado_para(db, edificio_id, m["descripcion"], m["monto"])
-        u = db.get(Unidad, aviso.unidad_id) if aviso else _buscar_unidad(db, edificio_id, m["descripcion"])
+        ya_ref.add(m["id"])
+
+        cent = int(round(float(m["monto"]) * 100))
+        aviso = next(
+            (a for k in (cent - 1, cent, cent + 1) for a in avisos_by_cent.get(k, ())
+             if abs(float(a.monto) - m["monto"]) < 0.005 and op_en_texto(a.nro_operacion, m["descripcion"])),
+            None,
+        )
+        if aviso:
+            u = unidades_by_id.get(aviso.unidad_id)
+        else:
+            u = None
+            for match in RE_CODIGO.finditer(m["descripcion"]):
+                cand = unidades_by_codigo.get(re.sub(r"\s", "-", match.group(0)).upper())
+                if cand:
+                    u = cand
+                    break
+            if not u:
+                for match in RE_RUT.finditer(m["descripcion"]):
+                    cand = unidad_by_rut.get(normalizar_rut(match.group(0)))
+                    if cand:
+                        u = cand
+                        break
+
         pago = Pago(edificio_id=edificio_id, unidad_id=u.id if u else None, monto=m["monto"],
                     fecha=m["fecha"] if isinstance(m["fecha"], date) else datetime.fromisoformat(str(m["fecha"])).date(),
                     referencia=m["descripcion"][:200], ref_banco=m["id"], conciliado=bool(u))
         db.add(pago)
         if aviso:  # ya se abonó al aprobar el aviso (o ya vino en cartola): no vuelve a abonar si no fue revertido
-            original = db.scalar(select(Pago).where(
-                Pago.edificio_id == edificio_id,
-                Pago.ref_banco == f"aviso:{aviso.id}",
-                Pago.revertido.is_(False),
-            )) or pago_de_cartola_para(db, edificio_id, aviso.unidad_id, aviso.nro_operacion, float(aviso.monto))
+            original = orig_por_ref.get(f"aviso:{aviso.id}") or next(
+                (p for p in cartola_por_unidad.get(aviso.unidad_id, ())
+                 if abs(float(p.monto) - float(aviso.monto)) < 0.005 and op_en_texto(aviso.nro_operacion, p.referencia)),
+                None,
+            )
             if original:
                 pago.duplicado_de_id = original.id
                 db.flush()
@@ -194,6 +250,7 @@ def conciliar(db: Session, edificio_id: str, movimientos: list[dict]) -> dict:
                 continue
         if u:
             excedente = _aplicar(db, u.id, m["monto"], pago)
+            cartola_por_unidad[u.id].append(pago)
             res["conciliados"].append({"id": m["id"], "unidad": u.numero, "monto": m["monto"], "excedente": excedente})
             events.publish(db, edificio_id, "pago.conciliado",
                            {"unidad_id": u.id, "monto": m["monto"], "deuda": deuda_unidad(db, u.id)})

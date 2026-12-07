@@ -96,8 +96,18 @@ export function client(sess) {
     descargar: async (ruta, nombre) => {
       const r = await fetchTimeout(`${BASE}${e}${ruta}`, { headers: { Authorization: `Bearer ${sess.token}` } });
       if (!r.ok) { const d = await r.json().catch(() => ({})); throw new ApiError(r.status, d.detail ?? "No se pudo descargar"); }
+      let archivo = nombre || "archivo";
+      const cd = r.headers?.get?.("content-disposition") || "";
+      const matchCd = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(cd);
+      if (matchCd) {
+        try { archivo = decodeURIComponent(matchCd[1] || matchCd[2]).trim(); } catch { archivo = (matchCd[1] || matchCd[2]).trim(); }
+      } else if (!/\.[a-z0-9]{2,5}$/i.test(archivo)) {
+        const ct = (r.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+        const ext = { "application/pdf": ".pdf", "text/csv": ".csv", "application/json": ".json", "image/png": ".png", "image/jpeg": ".jpg", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx" }[ct];
+        if (ext) archivo += ext;
+      }
       const url = URL.createObjectURL(await r.blob());
-      const a = document.createElement("a"); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      const a = document.createElement("a"); a.href = url; a.download = archivo; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
     panel: () => http(sess, "GET", `${e}/panel`),
@@ -269,11 +279,13 @@ function demoClient() {
   const admin = {
     reservarVisita: async (b) => {
       const ocupados = visitas.filter((v) => v.usa_estacionamiento && v.estado !== "no_show" && new Date(v.desde) < new Date(b.hasta) && new Date(v.hasta) > new Date(b.desde)).length;
-      if (b.usa_estacionamiento && ocupados >= 6) fallo("Sin cupos de estacionamiento de visitas en ese horario", 409);
+      if (b.usa_estacionamiento && ocupados >= data.edificio.cupos_visitas) fallo("Sin cupos de estacionamiento de visitas en ese horario", 409);
       const u = data.unidades.find((x) => x.id === b.unidad_id) || fallo("Unidad no existe en este edificio", 404);
       const v = { id: nid(visitas), unidad: u.numero, nombre: b.nombre_visita, patente: (b.patente || "").toUpperCase().replace(/[^A-Z0-9]/g, ""),
         desde: b.desde, hasta: b.hasta, estado: "reservada", usa_estacionamiento: b.usa_estacionamiento };
-      visitas.push(v); return { id: v.id, codigo_qr: "demo-" + v.id };
+      visitas.push(v);
+      if (b.usa_estacionamiento) data.edificio.cupos_ocupados = visitas.filter((x) => x.usa_estacionamiento && (x.estado === "reservada" || x.estado === "llego")).length;
+      return { id: v.id, codigo_qr: "demo-" + v.id };
     },
     reservasEspacio: async () => reservas.map((r) => ({ ...r })),
     reservarEspacio: async (b) => {
@@ -342,7 +354,7 @@ function demoClient() {
     crearTag: async (b) => {
       const uid = (b.uid || "").toUpperCase();
       if (b.tipo === "vehicular" && (!/^[0-9A-F]{12,24}$/.test(uid) || uid.length % 2 !== 0)) fallo("Sticker vehicular inválido: 12 a 24 hexadecimales (longitud par)");
-      if (b.tipo !== "vehicular" && !/^[0-9A-F]{8,24}$/.test(uid)) fallo("UID inválido: entre 8 y 24 caracteres hexadecimales (0-9, A-F)");
+      if (b.tipo !== "vehicular" && (!/^[0-9A-F]{8,20}$/.test(uid) || uid.length % 2 !== 0)) fallo("UID inválido: entre 8 y 20 caracteres hexadecimales pares (0-9, A-F)");
       if (tags.some((t) => t.uid === uid)) fallo("UID ya registrado", 409);
       const t = { id: nid(tags), uid, formato: b.tipo === "vehicular" ? "epc" : "otro", tipo: b.tipo, estado: "activo", unidad_id: b.unidad_id, residente_id: b.residente_id ?? null, patente: "", fecha_alta: new Date().toISOString(), ultima_lectura: null };
       tags.push(t); return { id: t.id };
@@ -379,14 +391,19 @@ function demoClient() {
     { id: 1, unidad_id: u1.id, unidad: u1.numero, transportista: "Chilexpress", remitente: "", descripcion: "Caja mediana", estado: "pendiente", recibida_at: iso(-200), entregada_at: null, retirada_por: "" },
     { id: 2, unidad_id: data.unidades[5].id, unidad: data.unidades[5].numero, transportista: "Mercado Libre", remitente: "", descripcion: "", estado: "pendiente", recibida_at: iso(-90), entregada_at: null, retirada_por: "" },
   ];
+  encomiendas.forEach((e) => { const ux = data.unidades.find((x) => x.id === e.unidad_id); if (ux) ux.encomiendas = (ux.encomiendas || 0) + 1; });
+  data.edificio.cupos_ocupados = visitas.filter((x) => x.usa_estacionamiento && (x.estado === "reservada" || x.estado === "llego")).length;
   let avisos = [{ id: 1, unidad_id: data.unidades[6].id, unidad: data.unidades[6].numero, monto: 96000, banco: "Banco Estado", nro_operacion: "OP-448812", fecha_transferencia: new Date(ahora - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), estado: "pendiente", creado: iso(-60), motivo: "" }];
   const comunidad = {
     miDepto: async (uid) => { const u1 = data.unidades.find((x) => x.id === uid) || data.unidades[0]; return ({
       unidad: { id: u1.id, numero: u1.numero, codigo_cobro: u1.codigo_cobro, estacionamientos: u1.estacionamientos },
       cuenta: { estado: u1.vencida > 0 ? "moroso" : "al_dia", deuda: u1.deuda, vencida: u1.vencida,
         desglose: { cuota_base: Math.round(u1.deuda * 0.7), agua: Math.round(u1.deuda * 0.2), fondo_reserva: Math.round(u1.deuda * 0.1), intereses_multas: 0, otros: 0 }, cargos: [] },
-      vehiculos: u1.vehiculos, tags: [], encomiendas_pendientes: encomiendas.filter((e) => e.unidad_id === u1.id && e.estado === "pendiente"),
-      visitas_activas: [], avisos_pago: avisos.filter((a) => a.unidad_id === u1.id), comunicados: comunicados.slice(0, 5),
+      vehiculos: u1.vehiculos,
+      tags: tags.filter((t) => t.unidad_id === u1.id),
+      encomiendas_pendientes: encomiendas.filter((e) => e.unidad_id === u1.id && e.estado === "pendiente"),
+      visitas_activas: visitas.filter((v) => v.unidad === u1.numero && (v.estado === "reservada" || v.estado === "llego")),
+      avisos_pago: avisos.filter((a) => a.unidad_id === u1.id), comunicados: comunicados.slice(0, 5),
     }); },
     comunicados: async () => [...comunicados].sort((a, b) => Number(b.fijado) - Number(a.fijado)),
     publicarComunicado: async (b) => { const c = { id: nid(comunicados), publicado_at: new Date().toISOString(), vigente_hasta: null, fijado: false, categoria: "aviso", ...b }; comunicados.push(c); return { id: c.id }; },
@@ -400,7 +417,10 @@ function demoClient() {
     entregarEncomienda: async (id, retirada_por) => {
       const e = encomiendas.find((x) => x.id === id); if (!e) fallo("Encomienda no existe", 404);
       if (e.estado === "entregada") fallo("La encomienda ya fue entregada", 409);
-      Object.assign(e, { estado: "entregada", entregada_at: new Date().toISOString(), retirada_por }); return { id, estado: e.estado, entregada_at: e.entregada_at };
+      Object.assign(e, { estado: "entregada", entregada_at: new Date().toISOString(), retirada_por });
+      const uEnc = data.unidades.find((x) => x.id === e.unidad_id);
+      if (uEnc && uEnc.encomiendas > 0) uEnc.encomiendas--;
+      return { id, estado: e.estado, entregada_at: e.entregada_at };
     },
     avisosPago: async () => avisos,
     avisarPago: async (b) => {
@@ -425,7 +445,11 @@ function demoClient() {
     cupos: async () => ({ total: data.edificio.cupos_visitas, ocupados: data.edificio.cupos_ocupados, libres: data.edificio.cupos_visitas - data.edificio.cupos_ocupados }),
     resumenFinanzas: async () => { const c = cob(); const mor = c.morosos.filter((x) => x.dias_atraso > 0).length; return { unidades: data.unidades.length, unidades_morosas: mor, morosidad_pct: Math.round(mor / data.unidades.length * 1000) / 10, deuda_total: c.total, deuda_vencida: c.morosos.reduce((s, x) => s + x.vencido, 0), avisos_pago_pendientes: avisos.filter((a) => a.estado === "pendiente").length }; },
     espaciosComunes: async () => espacios.map((e) => ({ ...e, horario: { desde: "10:00", hasta: "22:00" } })),
-    disponibilidad: async () => ({ espacio: "Quincho", aforo: 20, tarifa: 10000, horario: { desde: "10:00", hasta: "22:00" }, abierto: true, ocupadas: [] }),
+    disponibilidad: async (id, fecha) => {
+      const esp = espacios.find((x) => x.id === Number(id)) || espacios[0];
+      const ocupadas = reservas.filter((r) => r.espacio === esp.nombre && r.estado === "confirmada" && (!fecha || String(r.desde).startsWith(fecha))).map((r) => ({ desde: r.desde, hasta: r.hasta }));
+      return { espacio: esp.nombre, aforo: esp.aforo, tarifa: esp.tarifa, horario: { desde: "10:00", hasta: "22:00" }, abierto: true, ocupadas };
+    },
     compartirVisita: async (id) => ({ mensaje: "Hola, te invito al depto 101. Muestra este código en la entrada: DEMO", url: "https://wa.me/?text=DEMO", codigo_qr: "DEMO" }),
   };
   return {
@@ -433,11 +457,14 @@ function demoClient() {
     panel: () => wait(data), accesos: () => wait(accesos), visitas: () => wait(visitas), cobranza: () => wait(cob()),
     addVehiculo: async (b) => {
       const u = data.unidades.find((x) => x.id === b.unidad_id);
+      if (!u) fallo("Unidad no existe en este edificio", 404);
       if (u.vehiculos.length >= u.estacionamientos) throw new ApiError(409, `La unidad ya tiene ${u.vehiculos.length} vehículo(s) (máx. ${u.estacionamientos})`);
-      const pat = b.patente.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const pat = (b.patente || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       if (pat.length < 5 || pat.length > 7) throw new ApiError(409, "Patente inválida");
-      u.vehiculos.push({ id: Date.now(), patente: pat, descripcion: b.descripcion, sticker: false });
-      return { id: 1, patente: pat };
+      if (data.unidades.some((x) => x.vehiculos.some((v) => v.patente === pat))) throw new ApiError(409, "La patente ya está registrada");
+      const v = { id: Date.now(), patente: pat, descripcion: b.descripcion, sticker: false };
+      u.vehiculos.push(v);
+      return { id: v.id, patente: pat };
     },
     delVehiculo: async (id) => { data.unidades.forEach((u) => { u.vehiculos = u.vehiculos.filter((v) => v.id !== id); }); return { ok: true }; },
     recordatorios: async (b) => {
@@ -451,5 +478,5 @@ function demoClient() {
 }
 
 export const demoSession = () => (demoUnico = null, { token: "demo", edificio_id: "edificio_a", demo: true });
-export const clp = (n) => "$" + Math.round(n).toLocaleString("es-CL");
+export const clp = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CL");
 export const normPatente = (p) => (p || "").toUpperCase().replace(/[^A-Z0-9]/g, "");

@@ -22,7 +22,8 @@ de entorno, nunca en el repositorio.
 ```bash
 cd backend
 pip install -r requirements.txt
-cp ../.env.example ../.env          # completar valores (ver sección 4)
+cd .. && python scripts/configurar_entorno.py   # crea .env seguro para desarrollo (ENTORNO=desarrollo) o producción
+cd backend
 alembic upgrade head                # crea las tablas; nunca uses create_all en producción
 pytest                              # debe pasar todo
 uvicorn app.main:app --reload       # API en http://localhost:8000 (docs en /docs)
@@ -232,7 +233,7 @@ Si despliega en Railway con los Dockerfiles de `/backend` y `/frontend`, manteng
 - **Celery (`worker` y `beat`)**: el punto de entrada de la aplicación Celery es `app.tasks.celery`:
   - `worker`: `celery -A app.tasks.celery worker --loglevel=info --concurrency=2`
   - `beat`: `celery -A app.tasks.celery beat --loglevel=info -s /tmp/celerybeat-schedule`
-- **Build del panel**: defina `NEXT_PUBLIC_API_URL=https://<dominio-api>` antes del build de Docker en `panel`, y configure `CORS_ORIGINS=https://<dominio-panel>` y `PAYMENT_RETURN_URL=https://<dominio-panel>/mi-depto` en `api`, `worker` y `beat`.
+- **Build del panel**: defina `NEXT_PUBLIC_API_URL=https://<dominio-api>` antes del build de Docker en `panel`, y configure `CORS_ORIGINS=https://<dominio-panel>` en `api`, `worker` y `beat` (la URL de retorno de pasarelas se deriva automáticamente como `<primer-origen-CORS>/mi-depto`).
 - **Carga inicial única (nómina y superadmin)**: tras el primer arranque exitoso (`alembic upgrade head` automático en `api`), cargue el primer edificio y el superadmin mediante `railway run` o una sesión contra la base de producción:
 
 ```bash

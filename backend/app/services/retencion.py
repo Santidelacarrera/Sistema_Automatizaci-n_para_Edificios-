@@ -5,7 +5,7 @@ No toca residentes, vehículos, tags, cargos ni pagos: esos tienen otras reglas 
 """
 from datetime import timedelta
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..config import ahora_local, settings, utcnow
@@ -36,7 +36,7 @@ def purgar(db: Session) -> dict:
             Visita.hasta < ahora_local() - timedelta(days=settings.retencion_visitas_dias),
             Visita.nombre_visita != "[eliminado]").values(nombre_visita="[eliminado]", patente="")).rowcount
     db.flush()
-    from ..memory_models import AuditoriaConsultaIA
+    from ..memory_models import AuditoriaConsultaIA, MensajeMemoria, SesionMemoria
     from ..operations_models import (AdjuntoOperacion, ComandoAcceso, ErrorLog, Notificacion,
                                      RegistroPorteria, TokenRecuperacion)
     res["tokens_recuperacion"] = db.execute(delete(TokenRecuperacion).where(
@@ -44,12 +44,19 @@ def purgar(db: Session) -> dict:
     res["comandos_expirados"] = db.execute(delete(ComandoAcceso).where(
         ComandoAcceso.expira < ahora - timedelta(days=30))).rowcount
     if settings.retencion_eventos_dias > 0:
+        limite_ev = ahora - timedelta(days=settings.retencion_eventos_dias)
         res["notificaciones"] = db.execute(delete(Notificacion).where(
-            Notificacion.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+            Notificacion.creado < limite_ev)).rowcount
         res["errores_log"] = db.execute(delete(ErrorLog).where(
-            ErrorLog.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+            ErrorLog.creado < limite_ev)).rowcount
         res["auditoria_ia"] = db.execute(delete(AuditoriaConsultaIA).where(
-            AuditoriaConsultaIA.creado < ahora - timedelta(days=settings.retencion_eventos_dias))).rowcount
+            AuditoriaConsultaIA.creado < limite_ev)).rowcount
+        ses_ids = list(db.scalars(select(SesionMemoria.id).where(SesionMemoria.actualizado < limite_ev)))
+        if ses_ids:
+            res["mensajes_memoria"] = db.execute(delete(MensajeMemoria).where(
+                MensajeMemoria.sesion_id.in_(ses_ids))).rowcount
+            res["sesiones_memoria"] = db.execute(delete(SesionMemoria).where(
+                SesionMemoria.id.in_(ses_ids))).rowcount
     if settings.retencion_visitas_dias > 0:
         limite_vis = ahora - timedelta(days=settings.retencion_visitas_dias)
         res["porteria_anonimizados"] = db.execute(update(RegistroPorteria).where(

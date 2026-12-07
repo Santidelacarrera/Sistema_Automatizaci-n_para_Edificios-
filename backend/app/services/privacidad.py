@@ -51,11 +51,11 @@ def anonimizar(db: Session, r: Residente) -> None:
     pertenecen a la unidad. Los tags de la persona quedan bloqueados.
     """
     from ..models import EstadoTag
-    from ..memory_models import AuditoriaConsultaIA, MemoriaEpisodica
+    from ..memory_models import AuditoriaConsultaIA, MemoriaEpisodica, MensajeMemoria, SesionMemoria
     eid = r.edificio_id
     tel_orig = r.telefono or ""
     for t in db.scalars(select(Tag).where(Tag.edificio_id == eid, Tag.residente_id == r.id)):
-        t.estado = EstadoTag.bloqueado
+        t.estado = EstadoTag.bloqueado.value
     r.nombre, r.rut, r.email, r.telefono = "[eliminado]", "", "", ""
     r.password_hash, r.activo = "", False
     r.session_version += 1
@@ -79,6 +79,10 @@ def anonimizar(db: Session, r: Residente) -> None:
         mem.resumen, mem.hechos_clave_json, mem.vigente = "[eliminado]", [], False
     for aud in db.scalars(select(AuditoriaConsultaIA).where(AuditoriaConsultaIA.edificio_id == eid, AuditoriaConsultaIA.residente_id == r.id)):
         aud.pregunta_sanitizada = "[eliminado]"
+    sesion_ids = list(db.scalars(select(SesionMemoria.id).where(SesionMemoria.edificio_id == eid, SesionMemoria.residente_id == r.id)))
+    if sesion_ids:
+        db.execute(delete(MensajeMemoria).where(MensajeMemoria.sesion_id.in_(sesion_ids)))
+        db.execute(delete(SesionMemoria).where(SesionMemoria.id.in_(sesion_ids)))
     otros_activos = db.scalar(select(Residente.id).where(
         Residente.edificio_id == eid, Residente.unidad_id == r.unidad_id, Residente.id != r.id, Residente.activo.is_(True)
     ))

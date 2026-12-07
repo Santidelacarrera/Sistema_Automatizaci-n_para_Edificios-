@@ -111,7 +111,7 @@ def main() -> int:
             errores.append("DOMINIO debe ser un dominio público real sin protocolo ni barra (ej. panel.miempresa.cl).")
         db_url = env.get("DATABASE_URL", "")
         db_pw = env.get("DB_PASSWORD", "")
-        if db_url and not db_url.startswith("postgresql"):
+        if db_url and not db_url.startswith(("postgresql://", "postgresql+psycopg://", "postgres://")):
             errores.append("DATABASE_URL debe apuntar a PostgreSQL en producción.")
         if db_url and ":6543/" in db_url:
             errores.append("DATABASE_URL usa puerto 6543 (transaction pooler); use puerto 5432 (session pooler) para Alembic y transacciones.")

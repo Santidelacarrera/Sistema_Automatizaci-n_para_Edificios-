@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${DATABASE_URL:-}" ] && [ -f .env ]; then
-  DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env | tr -d '\r' | sed -E "s/^DATABASE_URL=//; s/^[\"']//; s/[\"']$//")"
+  DATABASE_URL="$({ grep -m1 '^DATABASE_URL=' .env || true; } | tr -d '\r' | sed -E "s/^DATABASE_URL=//; s/^[\"']//; s/[\"']$//")"
 fi
 [ -n "${DATABASE_URL:-}" ] || { echo "Falta DATABASE_URL (en el entorno o en .env)."; exit 1; }
 URL="${DATABASE_URL/postgresql+psycopg:/postgresql:}"   # pg_dump no entiende el prefijo de SQLAlchemy

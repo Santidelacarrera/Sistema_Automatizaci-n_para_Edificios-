@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { clp } from "../../lib/api";
 import { mensajeError } from "../../lib/validar";
 import { fh } from "./ui";
@@ -192,7 +192,7 @@ export function SeccionAsistenciaYPadron({ request, accion, trabajadores = [], b
   );
 }
 
-export function SeccionAjustarCargo({ request, accion, busy }) {
+export function SeccionAjustarCargo({ request, accion, busy, onChange }) {
   return (
     <section className="gestion-card">
       <h3>Ajuste o descuento sobre cargo</h3>
@@ -201,10 +201,14 @@ export function SeccionAjustarCargo({ request, accion, busy }) {
         const f = e.currentTarget;
         const d = datosForm(e);
         const cid = Number(d.cargo_id);
-        const r = await accion(() => request("POST", `/cargos/${cid}/ajustar`, {
-          descuento: Number(d.descuento),
-          motivo: String(d.motivo || "").trim(),
-        }), "Ajuste aplicado al cargo.");
+        const r = await accion(async () => {
+          const res = await request("POST", `/cargos/${cid}/ajustar`, {
+            descuento: Number(d.descuento),
+            motivo: String(d.motivo || "").trim(),
+          });
+          await onChange?.();
+          return res;
+        }, "Ajuste aplicado al cargo.");
         if (r) f.reset();
       }}>
         <label>ID del cargo<input name="cargo_id" type="number" min="1" required /></label>
@@ -266,7 +270,7 @@ export function SeccionMemoriaYAuditoriaIA({ request, accion, busy }) {
       {auditoriaIa && (
         <ul className="items" style={{ marginTop: 8 }}>
           {auditoriaIa.length === 0 ? <li className="vacio">Sin consultas registradas.</li> : auditoriaIa.map((a) => (
-            <li key={a.id}><b>{a.rol}</b> · {a.modo_respuesta}{a.bloqueo_seguridad ? " (bloqueada)" : ""}: {a.pregunta}</li>
+            <li key={a.id}><b>{a.rol}</b> · {a.modo || a.modo_respuesta}{a.bloqueo_seguridad ? " (bloqueada)" : ""}: {a.pregunta}</li>
           ))}
         </ul>
       )}
@@ -323,27 +327,39 @@ export function SeccionAdjuntosIncidencia({ api, request, accion, incidenciaId, 
   const [lista, setLista] = useState([]);
   const [archivo, setArchivo] = useState(null);
   const [err, setErr] = useState("");
+  const seqRef = useRef(0);
   const cargar = async () => {
-    try { setLista((await request("GET", `/adjuntos/incidencia/${incidenciaId}`)) || []); setErr(""); }
-    catch (e) { setErr(mensajeError(e)); }
+    const seq = ++seqRef.current;
+    try {
+      const res = (await request("GET", `/adjuntos/incidencia/${incidenciaId}`)) || [];
+      if (seq === seqRef.current) { setLista(res); setErr(""); }
+    } catch (e) { if (seq === seqRef.current) setErr(mensajeError(e)); }
   };
-  useEffect(() => { cargar(); }, [incidenciaId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setLista([]); cargar(); return () => { seqRef.current++; }; }, [incidenciaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const subir = async (e) => {
     e.preventDefault();
+    if (busy) return;
     if (!archivo) { setErr("Elige un archivo PNG, JPG o PDF."); return; }
     if (archivo.size > 2 * 1024 * 1024) { setErr("El archivo supera 2 MiB."); return; }
+    const form = e.currentTarget;
     setErr("");
-    const b64 = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = String(reader.result || "");
-        const idx = res.indexOf(",");
-        resolve(idx >= 0 ? res.slice(idx + 1) : res);
-      };
-      reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
-      reader.readAsDataURL(archivo);
-    });
+    let b64;
+    try {
+      b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || "");
+          const idx = res.indexOf(",");
+          resolve(idx >= 0 ? res.slice(idx + 1) : res);
+        };
+        reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+        reader.readAsDataURL(archivo);
+      });
+    } catch (readErr) {
+      setErr(mensajeError(readErr));
+      return;
+    }
     const r = await accion(async () => {
       const res = await request("POST", `/adjuntos/incidencia/${incidenciaId}`, {
         nombre_archivo: archivo.name,
@@ -353,7 +369,7 @@ export function SeccionAdjuntosIncidencia({ api, request, accion, incidenciaId, 
       await cargar();
       return res;
     }, "Adjunto subido.");
-    if (r) { setArchivo(null); e.target.reset(); }
+    if (r) { setArchivo(null); form?.reset(); }
   };
 
   return (

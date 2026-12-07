@@ -1,5 +1,5 @@
 """Mantenimiento, proveedores y notificaciones. Autorización por tenant y recurso."""
-from datetime import date as dt_date, timedelta
+from datetime import date as dt_date, datetime as dt_datetime, timedelta
 from pathlib import PurePath
 import re
 from typing import Annotated
@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..config import utcnow
+from ..config import hoy_local, utcnow
 from ..db import get_db
 from ..models import Edificio, Evento, Residente, Rol, Unidad
 from ..operations_models import (ComentarioIncidencia, Incidencia, Notificacion, OrdenTrabajo,
@@ -81,8 +81,8 @@ def auditar(db, user, eid, tipo, recurso_id, **datos):
 
 def ficha(obj, campos):
     # Instantes técnicos se almacenan UTC naive; las fechas de agenda siguen hora local.
-    tecnicos = {"creado", "actualizado", "leido", "cerrada", "expira", "confirmado", "ultima_comunicacion"}
-    return {k: (getattr(obj, k).isoformat() + "Z" if k in tecnicos and getattr(obj, k) is not None else getattr(obj, k))
+    tecnicos = {"creado", "actualizado", "leido", "cerrada", "expira", "confirmado", "ultima_comunicacion", "entrada", "salida"}
+    return {k: (getattr(obj, k).isoformat() + "Z" if k in tecnicos and isinstance(getattr(obj, k), dt_datetime) else getattr(obj, k))
             for k in campos.split()}
 
 
@@ -452,7 +452,7 @@ def registrar_asistencia_personal(edificio_id: str, body: dict, user: Admin, db:
     if tipo not in ("asistencia", "turno_extra", "permiso", "licencia", "inasistencia"):
         raise HTTPException(422, "Tipo de registro inválido")
     try:
-        fecha = dt_date.fromisoformat(str(body["fecha"])) if body.get("fecha") else utcnow().date()
+        fecha = dt_date.fromisoformat(str(body["fecha"])) if body.get("fecha") else hoy_local()
     except (ValueError, TypeError):
         raise HTTPException(422, "Fecha inválida (use YYYY-MM-DD)") from None
     re_hhmm = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -1178,13 +1178,13 @@ def actualizar_reglamento(edificio_id: str, reglamento_id: int, body: dict, user
     from ..operations_models import ReglamentoInterno
     edificio(db, user, edificio_id, True)
     r = recurso(db, ReglamentoInterno, edificio_id, reglamento_id)
-    limites = {"titulo": 160, "version": 20, "contenido": 50000}
-    for k, largo in limites.items():
+    limites = {"titulo": (3, 160), "version": (1, 20), "contenido": (10, 50000)}
+    for k, (min_len, max_len) in limites.items():
         if k in body and body[k] is not None:
             val = str(body[k]).strip()
-            if not val:
-                raise HTTPException(422, f"{k} no puede quedar vacío")
-            setattr(r, k, val[:largo])
+            if len(val) < min_len:
+                raise HTTPException(422, f"{k} debe tener al menos {min_len} caracteres")
+            setattr(r, k, val[:max_len])
     if "vigente" in body:
         r.vigente = _bool_val(body["vigente"], "vigente")
     auditar(db, user, edificio_id, "reglamento.actualizado", r.id, vigente=r.vigente)

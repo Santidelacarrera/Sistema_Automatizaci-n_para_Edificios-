@@ -117,10 +117,13 @@ def test_pasarela_pago_sandbox_transbank_y_aislamiento(client, seed, db, monkeyp
     monkeypatch.setattr(settings, "transbank_commerce_code", "597055555532")
     monkeypatch.setattr(settings, "transbank_api_key", "clave-integracion")
     real_client = httpx.Client
+    import json
+    ordenes = []
     def handler(req):
         if req.method == "POST":
+            ordenes.append(json.loads(req.content.decode()).get("buy_order", ""))
             return httpx.Response(200, json={"token": "tbk_tok_123", "url": "https://webpay3gint.transbank.cl/ pay"})
-        return httpx.Response(200, json={"status": "AUTHORIZED", "response_code": 0, "amount": 25000, "authorization_code": "1213"})
+        return httpx.Response(200, json={"status": "AUTHORIZED", "response_code": 0, "amount": 25000, "authorization_code": "1213", "buy_order": ordenes[-1]})
     monkeypatch.setattr("app.services.payment_gateways.httpx.Client",
                         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
     tx_tbk = ok(client.post(BASE + "/pagos/pasarela/iniciar", headers=admin, json={
@@ -159,10 +162,12 @@ def test_pasarela_disponible_confirmar_token_y_webhook(client, seed, db, monkeyp
 
     real_client = httpx.Client
     tokens = iter(["tbk_ret_999", "tbk_wh_888"])
+    ordenes_ret = []
     def handler(req):
         if req.method == "POST":
+            ordenes_ret.append(json.loads(req.content.decode()).get("buy_order", ""))
             return httpx.Response(200, json={"token": next(tokens), "url": "https://webpay3gint.transbank.cl/pay"})
-        return httpx.Response(200, json={"status": "AUTHORIZED", "response_code": 0, "amount": 15000, "authorization_code": "9090"})
+        return httpx.Response(200, json={"status": "AUTHORIZED", "response_code": 0, "amount": 15000, "authorization_code": "9090", "buy_order": ordenes_ret[-1]})
     monkeypatch.setattr("app.services.payment_gateways.httpx.Client",
                         lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
 

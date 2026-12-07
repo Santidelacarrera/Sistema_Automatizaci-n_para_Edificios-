@@ -212,11 +212,17 @@ async def pagos_webhook(
     if not tx:
         raise HTTPException(404, "Transacción no encontrada")
     if tx.estado == "iniciada":
+        tx_id, tx_ed_id = tx.id, tx.edificio_id
+        prov_val, tok_val, monto_val, orden_val = tx.proveedor, tx.token_pasarela, float(tx.monto), tx.orden_compra
+        db.commit()  # libera lectura antes de consultar la pasarela externa
+        res = payment_gateways.confirmar_transaccion(
+            prov_val, tok_val, monto_val, orden_compra=orden_val, payment_id=(token if prov == "mercadopago" else ""),
+        )
         # Mismo orden de bloqueo que /pagos/pasarela/* (Edificio -> TransaccionPasarela) para evitar deadlocks en PostgreSQL.
-        bloquear_edificio(db, tx.edificio_id)
-        tx = db.scalar(select(TransaccionPasarela).where(TransaccionPasarela.id == tx.id).with_for_update())
+        bloquear_edificio(db, tx_ed_id)
+        tx = db.scalar(select(TransaccionPasarela).where(TransaccionPasarela.id == tx_id).with_for_update())
         if tx and tx.estado == "iniciada":
-            payment_gateways.confirmar_y_liquidar(db, tx, payment_id=(token if prov == "mercadopago" else ""))
+            payment_gateways.aplicar_confirmacion(db, tx, res)
             db.add(Evento(edificio_id=tx.edificio_id, tipo=f"pasarela.{tx.estado}",
                           payload={"tx_id": tx.id, "pago_id": tx.pago_id, "fuente": "webhook"}))
             db.commit()

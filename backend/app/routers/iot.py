@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..config import utcnow
@@ -121,6 +121,7 @@ def abrir(edificio_id: str, dispositivo_id: int, body: AperturaIn, user: Admin, 
         db.add(IntentoLogin(clave=clave_intento, ip="", exitoso=False))
         db.commit()
         raise HTTPException(401, "Confirme su contraseña para autorizar el comando")
+    db.execute(delete(IntentoLogin).where(IntentoLogin.clave == clave_intento, IntentoLogin.exitoso.is_(False)))
     anterior = db.scalar(select(ComandoAcceso).where(ComandoAcceso.dispositivo_id == d.id,
                                                     ComandoAcceso.idempotencia == body.idempotencia))
     if anterior:

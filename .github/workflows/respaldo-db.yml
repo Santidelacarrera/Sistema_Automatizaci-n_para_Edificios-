@@ -37,7 +37,7 @@ jobs:
             -e PROD_DATABASE_URL \
             -e ARCHIVO="$ARCHIVO" \
             postgres:18 \
-            sh -ec 'pg_dump --format=custom --no-owner --file="/out/${ARCHIVO}" "$PROD_DATABASE_URL" && pg_restore --list "/out/${ARCHIVO}" > /dev/null'
+            sh -ec 'URL="$(printf "%s" "$PROD_DATABASE_URL" | sed "s|^postgresql+psycopg:|postgresql:|")"; pg_dump --format=custom --no-owner --no-privileges --file="/out/${ARCHIVO}" "$URL" && pg_restore --list "/out/${ARCHIVO}" > /dev/null'
           echo "RESPALDO_ARCHIVO=backups/${ARCHIVO}" >> "$GITHUB_ENV"
 
       - name: Subir artefacto de respaldo (14 días)

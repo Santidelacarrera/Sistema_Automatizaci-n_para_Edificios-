@@ -4,7 +4,7 @@ Generado e inspeccionado directamente desde las rutas registradas en FastAPI (`b
 
 - **Autenticación:** `Bearer` JWT en rutas de usuario (`/auth/*`, `/edificios/*`, `/saas/*`, `/ws/edificios/{edificio_id}?token=...`); `X-Device-Key` en lectores y controladores (`/api/v1/{edificio_id}/validar-acceso` y `/api/v1/{edificio_id}/dispositivos/{dispositivo_id}/*`).
 - **Autorización:** las rutas `/saas/*` y gestión global de `/edificios` exigen `superadmin`; los recursos por edificio validan pertenencia multi-tenant (`tenant_of`) y rol (`admin`, `conserje`, `residente`). Nunca suministre tokens Bearer en la URL HTTP (solo el handshake WebSocket acepta `?token=` en `/ws/edificios/{edificio_id}`).
-- **Versionamiento:** todas las rutas de negocio (excepto `/health`, `/ready`, `/metrics`, `/ws/*` y rutas nativas `/api/v1/*`) están expuestas también bajo el prefijo espejo `/api/v1/...`.
+- **Versionamiento:** todas las rutas de negocio (excepto `/ready`, `/metrics`, `/ws/*` y rutas nativas `/api/v1/*`) están expuestas también bajo el prefijo espejo `/api/v1/...`.
 
 | Método | Ruta | Implementación |
 |---|---|---|
