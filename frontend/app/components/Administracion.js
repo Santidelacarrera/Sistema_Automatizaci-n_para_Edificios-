@@ -410,6 +410,102 @@ function Reglas({ api }) {
   );
 }
 
+function ImportarNomina({ api, onChange }) {
+  const [archivo, setArchivo] = useState(null);
+  const [res, setRes] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const bajarPlantilla = async () => {
+    if (busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      await api.descargar("/nomina/plantilla.csv", "plantilla-nomina.csv");
+      setMsg({ ok: true, t: "Plantilla CSV descargada." });
+    } catch (e) {
+      setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ejecutar = async (dryRun) => {
+    if (busy || !archivo) return;
+    setBusy(true); setMsg(null); setRes(null);
+    try {
+      const r = await api.importarNomina(archivo, dryRun);
+      setRes(r);
+      setMsg({
+        ok: true,
+        t: dryRun
+          ? "Simulación completada (no se guardaron cambios)."
+          : "Nómina importada correctamente.",
+      });
+      if (!dryRun) await onChange?.();
+    } catch (e) {
+      setMsg({ ok: false, t: mensajeError(e.detail ?? e.message) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="admin-seccion">
+      <h3>Carga masiva de departamentos y residentes (CSV)</h3>
+      <p className="ayuda">
+        Importa departamentos, coeficientes (alícuotas), códigos de cobro y residentes de forma idempotente desde un archivo CSV (acepta comas o punto y coma, UTF-8 o Excel Windows-1252).
+      </p>
+      <div className="acciones">
+        <button type="button" className="btn sec" disabled={busy} onClick={bajarPlantilla}>
+          Descargar plantilla CSV
+        </button>
+      </div>
+      <div className="form-admin">
+        <div className="campo">
+          <label htmlFor="csv-nomina">Archivo CSV de nómina</label>
+          <input
+            id="csv-nomina"
+            type="file"
+            accept=".csv,text/csv"
+            onChange={(e) => { setArchivo(e.target.files?.[0] || null); setRes(null); setMsg(null); }}
+          />
+          <span className="ayuda">Columnas: numero, coeficiente, estacionamientos, codigo_cobro, nombre, rut, email, telefono, depto.</span>
+        </div>
+        <div className="acciones">
+          <button type="button" className="btn sec" disabled={busy || !archivo} onClick={() => ejecutar(true)}>
+            Simular importación
+          </button>
+          <button type="button" className="btn" disabled={busy || !archivo} onClick={() => ejecutar(false)}>
+            Importar nómina
+          </button>
+        </div>
+        <Aviso msg={msg} />
+      </div>
+      {res && (
+        <div className="admin-seccion">
+          <ul className="items">
+            <li><b>Departamentos creados:</b> {res.unidades_creadas} · <b>actualizados:</b> {res.unidades_actualizadas}</li>
+            <li><b>Residentes creados:</b> {res.residentes_creados} · <b>actualizados:</b> {res.residentes_actualizados} · <b>Sin cambios:</b> {res.sin_cambios}</li>
+          </ul>
+          {res.avisos?.length > 0 && (
+            <div role="status" className="aviso">
+              <ul>{res.avisos.map((a, i) => <li key={i}>{a}</li>)}</ul>
+            </div>
+          )}
+          {res.errores?.length > 0 && (
+            <table className="tabla">
+              <thead><tr><th>Línea</th><th>Detalle</th></tr></thead>
+              <tbody>{res.errores.map((er, i) => (
+                <tr key={i}><td className="n">{er.linea}</td><td>{er.detalle}</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Sistema({ api }) {
   const [diag, setDiag] = useState(null);
   const [err, setErr] = useState("");
@@ -450,7 +546,7 @@ function Sistema({ api }) {
 
 export default function Administracion({ api, data, onChange }) {
   const [seccion, setSeccion] = useState("residentes");
-  const secciones = api.operar ? [...SECCIONES, ["sistema", "Sistema"]] : SECCIONES;
+  const secciones = api.operar ? [...SECCIONES, ["nomina", "Importar CSV"], ["sistema", "Sistema"]] : SECCIONES;
   return (
     <div className="admin-vista">
       <header className="vista-cab">
@@ -466,6 +562,7 @@ export default function Administracion({ api, data, onChange }) {
       {seccion === "reglas" && <Reglas api={api} />}
       {seccion === "acceso" && <AjustesAcceso api={api} />}
       {seccion === "alcance" && <PruebaAlcance api={api} />}
+      {seccion === "nomina" && api.operar && <ImportarNomina api={api} onChange={onChange} />}
       {seccion === "sistema" && api.operar && <Sistema api={api} />}
     </div>
   );

@@ -87,6 +87,8 @@ Generado e inspeccionado directamente desde las rutas registradas en FastAPI (`b
 | GET | `/edificios/{edificio_id}/residentes/{residente_id}/datos-personales` | [datos_personales](../backend/app/routers/administracion.py) |
 | POST | `/edificios/{edificio_id}/residentes/{residente_id}/anonimizar` | [anonimizar_residente](../backend/app/routers/administracion.py) |
 | POST | `/edificios/{edificio_id}/residentes/{residente_id}/mfa/reset` | [resetear_mfa_residente](../backend/app/routers/administracion.py) |
+| GET | `/edificios/{edificio_id}/nomina/plantilla.csv` | [descargar_plantilla_nomina](../backend/app/routers/administracion.py) |
+| POST | `/edificios/{edificio_id}/nomina/importar` | [importar_nomina_csv](../backend/app/routers/administracion.py) |
 | GET | `/webhooks/whatsapp` | [whatsapp_verify](../backend/app/routers/webhooks.py) |
 | POST | `/webhooks/whatsapp/cloud` | [whatsapp_cloud_webhook](../backend/app/routers/webhooks.py) |
 | POST | `/webhooks/whatsapp` | [whatsapp_webhook](../backend/app/routers/webhooks.py) |

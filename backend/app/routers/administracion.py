@@ -5,7 +5,7 @@ aquí sólo se traducen a códigos HTTP: 422 dato inválido, 409 duplicado o con
 """
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -20,9 +20,10 @@ from ..operations_models import SegundoFactor
 from ..schemas import (AjustesAccesoIn, PruebaAlcanceIn, ReglaIn, ReglaPatch, ResidenteIn, ResidentePatch, TagIn,
                        TagMotivo, TagPatch, TagReasignar, TagVincular)
 from ..security import Principal, hash_clave_dispositivo, require_roles, tenant_of, verify_password
-from ..services import administracion, privacidad
+from ..services import administracion, importacion, privacidad
 from ..services.administracion import AdminError
 from ..services.cache import cache_invalidate
+from ..services.commercial import comprobar_cupo
 from ..services.transactions import bloquear_edificio
 
 router = APIRouter(prefix="/edificios/{edificio_id}", tags=["administracion"])
@@ -437,3 +438,81 @@ def resetear_mfa_residente(
                   payload={"residente_id": r.id, "por": user.residente_id}))
     db.commit()
     return {"ok": True, "residente_id": r.id, "mfa_activo": False}
+
+
+# ---------- importación masiva CSV ----------
+MAX_CSV_BYTES = 5 * 1024 * 1024
+
+
+@router.get("/nomina/plantilla.csv")
+def descargar_plantilla_nomina(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
+    """Descarga una plantilla CSV con BOM UTF-8 lista para completar en Excel o LibreOffice."""
+    ed = _ed(db, user, edificio_id)
+    contenido = importacion.plantilla_csv(ed.id).encode("utf-8")
+    return Response(
+        content=contenido,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="plantilla-nomina-{ed.id}.csv"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/nomina/importar")
+def importar_nomina_csv(
+    edificio_id: str,
+    user: Admin,
+    archivo: UploadFile = File(...),
+    dry_run: bool = Form(True),
+    db: Session = Depends(get_db),
+):
+    """Importa o simula la carga masiva e idempotente de departamentos y residentes desde CSV."""
+    ed = _ed(db, user, edificio_id)
+    bloquear_edificio(db, ed.id)
+    raw = archivo.file.read(MAX_CSV_BYTES + 1)
+    if not raw:
+        raise HTTPException(422, "El archivo CSV está vacío")
+    if len(raw) > MAX_CSV_BYTES:
+        raise HTTPException(413, "El archivo CSV supera el máximo de 5 MiB")
+    texto = None
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            texto = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if texto is None:
+        raise HTTPException(422, "No se pudo decodificar el archivo CSV (use UTF-8 o Windows-1252)")
+    rep = importacion.importar(db, ed.id, texto, dry_run=dry_run, commit=False)
+    if dry_run:
+        db.rollback()
+    else:
+        try:
+            if rep.unidades_creadas > 0:
+                comprobar_cupo(db, ed.id, "unidades", 0)
+            if rep.residentes_creados > 0:
+                comprobar_cupo(db, ed.id, "residentes", 0)
+        except HTTPException:
+            db.rollback()
+            raise
+        db.add(Evento(edificio_id=ed.id, tipo="nomina.importada", payload={
+            "por": user.residente_id,
+            "unidades_creadas": rep.unidades_creadas,
+            "unidades_actualizadas": rep.unidades_actualizadas,
+            "residentes_creados": rep.residentes_creados,
+            "residentes_actualizados": rep.residentes_actualizados,
+            "errores": len(rep.errores),
+        }))
+        db.commit()
+        cache_invalidate(f"dash:{ed.id}")
+    return {
+        "dry_run": dry_run,
+        "unidades_creadas": rep.unidades_creadas,
+        "unidades_actualizadas": rep.unidades_actualizadas,
+        "residentes_creados": rep.residentes_creados,
+        "residentes_actualizados": rep.residentes_actualizados,
+        "sin_cambios": rep.sin_cambios,
+        "avisos": rep.avisos,
+        "errores": [{"linea": linea, "detalle": detalle} for linea, detalle in sorted(rep.errores)],
+    }

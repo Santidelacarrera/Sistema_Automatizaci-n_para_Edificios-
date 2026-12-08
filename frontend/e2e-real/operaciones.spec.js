@@ -517,3 +517,37 @@ test("reglamentos, calendario, asistencia, padrón, cotizaciones, adjuntos, memo
   await expect(page.getByText(/Recaudación est\.:/).first()).toBeVisible();
 });
 
+test("administración: descarga plantilla CSV, simula e importa nómina real", async ({ page }) => {
+  await entrar(page);
+  await page.getByRole("button", { name: "Administración", exact: true }).click();
+  await page.getByRole("button", { name: "Importar CSV", exact: true }).click();
+
+  const [dlPlantilla] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Descargar plantilla CSV" }).click(),
+  ]);
+  const plantillaTxt = fs.readFileSync(await dlPlantilla.path(), "utf-8");
+  expect(plantillaTxt).toContain("numero;coeficiente");
+
+  const csvNomina = Buffer.from(
+    "numero;coeficiente;estacionamientos;codigo_cobro;nombre;rut;email;telefono;depto\n"
+    + "101;;;;Lucía Campos;88.888.888-8;lucia.campos.e2e@ejemplo.cl;+56988888888;101\n",
+    "utf-8",
+  );
+  await page.getByLabel("Archivo CSV de nómina").setInputFiles({
+    name: "nomina_e2e.csv",
+    mimeType: "text/csv",
+    buffer: csvNomina,
+  });
+
+  await page.getByRole("button", { name: "Simular importación" }).click();
+  await expect(page.getByText("Simulación completada (no se guardaron cambios).")).toBeVisible();
+  await expect(page.getByText(/Residentes creados:\s*1/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Importar nómina" }).click();
+  await expect(page.getByText("Nómina importada correctamente.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Residentes", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Lucía Campos", exact: true })).toBeVisible();
+});
+

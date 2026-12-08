@@ -126,6 +126,15 @@ export function client(sess) {
       if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
       return data;
     },
+    importarNomina: async (archivo, dryRun = true) => {
+      const fd = new FormData();
+      fd.append("archivo", archivo);
+      fd.append("dry_run", dryRun ? "true" : "false");
+      const r = await fetchTimeout(`${BASE}${e}/nomina/importar`, { method: "POST", headers: { Authorization: `Bearer ${sess.token}` }, body: fd });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new ApiError(r.status, data.detail ?? r.statusText);
+      return data;
+    },
     // El QR exige sesión: se baja con el token y se muestra como imagen local (nunca en una URL pública).
     qrVisita: async (id) => {
       const r = await fetchTimeout(`${BASE}${e}/visitas/${id}/qr.png`, { headers: { Authorization: `Bearer ${sess.token}` } });
