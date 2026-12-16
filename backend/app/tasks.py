@@ -37,6 +37,14 @@ def entregar_outbox():
     return procesar_desacoplado(SessionLocal)
 
 
+def disparar_outbox() -> None:
+    """Despacha entrega inmediata del outbox sin fallar el request si el broker Redis está temporalmente caído (beat reintenta en <=30s)."""
+    try:
+        entregar_outbox.delay()
+    except Exception:
+        log.warning("No se pudo despachar entregar_outbox de inmediato; beat procesará el outbox pendiente", exc_info=True)
+
+
 @celery.task(name="app.tasks.automatizaciones")
 def automatizaciones():
     from sqlalchemy import select

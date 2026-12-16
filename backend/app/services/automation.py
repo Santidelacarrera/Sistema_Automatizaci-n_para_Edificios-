@@ -1,7 +1,7 @@
 """Automatizaciones acotadas: alertas y tareas; nunca ejecuta pagos ni abre accesos."""
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from ..config import hoy_local, utcnow
 from ..models import Cargo, Evento, Residente
@@ -96,6 +96,25 @@ def ejecutar(db, edificio_id, hoy=None):
             titulo = obj.nombre if model is Proveedor else obj.titulo
             avisar(admins, "Vencimiento próximo", titulo, f"{prefijo}:{obj.id}:vence:{hoy}")
     if cfg and cfg.recordatorios_pago:
+        prox_filas = db.execute(
+            select(Cargo.unidad_id, func.min(Cargo.vencimiento))
+            .where(Cargo.edificio_id == edificio_id, Cargo.saldo > 0,
+                   Cargo.vencimiento >= hoy, Cargo.vencimiento <= hoy + timedelta(days=3))
+            .group_by(Cargo.unidad_id)
+        ).all()
+        if prox_filas:
+            prox_por_unidad = {uid: fv for uid, fv in prox_filas if fv is not None}
+            if prox_por_unidad:
+                for r in db.scalars(select(Residente).where(Residente.edificio_id == edificio_id,
+                                                            Residente.unidad_id.in_(prox_por_unidad.keys()),
+                                                            Residente.activo.is_(True))):
+                    fv = prox_por_unidad[r.unidad_id]
+                    avisar(
+                        [r],
+                        "Gastos comunes próximos a vencer",
+                        f"Tiene gastos comunes con vencimiento el {fv}. Revise el detalle y código de pago en Mi Depto.",
+                        f"por_vencer:{r.unidad_id}:{fv}",
+                    )
         uids = db.scalars(select(Cargo.unidad_id).where(Cargo.edificio_id == edificio_id,
                           Cargo.saldo > 0, Cargo.vencimiento < hoy).distinct()).all()
         if uids:

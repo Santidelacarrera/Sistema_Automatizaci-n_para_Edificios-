@@ -567,5 +567,12 @@ test("hardware muestra Próximamente · Fase 2 y centro outbox funciona", async 
 
   await page.getByRole("button", { name: "Enviar correo de prueba" }).click();
   await expect(page.getByText(/Prueba de correo|Correo de prueba enviado/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Finanzas", exact: true }).click();
+  await page.getByRole("tab", { name: "Circular", exact: true }).click();
+  await expect(page.getByText(/residente\(s\) activos con correo registrado/)).toBeVisible();
+  await page.getByLabel("Asunto", { exact: true }).fill("Aviso E2E de mantención");
+  await page.getByLabel("Mensaje", { exact: true }).fill("Estimados vecinos, revisaremos el ascensor el viernes.");
+  await expect(page.getByRole("complementary", { name: "Vista previa del correo" })).toContainText("Aviso E2E de mantención");
 });
 

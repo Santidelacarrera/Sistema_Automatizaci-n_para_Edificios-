@@ -31,10 +31,12 @@ def _no_show(db, edificio_id, p):
 @events.on("pago.conciliado")
 def _pago(db, edificio_id, p):
     _notificar_unidad(db, p["unidad_id"],
-                      f"✅ Recibimos su pago de ${p['monto']:,.0f}. Deuda actual: ${p['deuda']:,.0f}.")
+                      f"✅ Recibimos su pago de ${p['monto']:,.0f}. Deuda actual: ${p['deuda']:,.0f}.",
+                      clave=p.get("clave"))
 
 
 @events.on("encomienda.recibida")
 def _encomienda(db, edificio_id, p):
     de = f" de {p['transportista']}" if p.get("transportista") else ""
-    _notificar_unidad(db, p["unidad_id"], f"📦 Llegó una encomienda{de} para su departamento. Retírela en conserjería.")
+    clave = f"encomienda:{p['encomienda_id']}" if p.get("encomienda_id") is not None else None
+    _notificar_unidad(db, p["unidad_id"], f"📦 Llegó una encomienda{de} para su departamento. Retírela en conserjería.", clave=clave)

@@ -117,6 +117,24 @@ function GenerarGastos({ api, unidades, onGenerado }) {
   );
 }
 
+function CoberturaComunicaciones({ api }) {
+  const [cob, setCob] = useState(null);
+  useEffect(() => {
+    if (!api.operar) return;
+    let vivo = true;
+    api.operar("GET", "/comunicaciones/cobertura").then((r) => { if (vivo) setCob(r); }).catch(() => {});
+    return () => { vivo = false; };
+  }, [api]);
+  if (!cob) return null;
+  return (
+    <p className={`cobertura-com ${cob.correo_configurado ? "ok" : "aviso-suave"}`}>
+      <b>Cobertura:</b> {cob.con_correo} de {cob.activos} residente(s) activos con correo registrado
+      {cob.sin_correo > 0 ? ` (${cob.sin_correo} sin correo se omiten)` : ""}.{" "}
+      <span>{cob.correo_configurado ? "SMTP activo para envíos." : "SMTP aún pendiente de configurar."}</span>
+    </p>
+  );
+}
+
 function Periodos({ periodos, api }) {
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(null);
@@ -129,6 +147,7 @@ function Periodos({ periodos, api }) {
   return (
     <section aria-labelledby="pg-titulo" className="lista-reservas">
       <h3 id="pg-titulo">Meses generados</h3>
+      <CoberturaComunicaciones api={api} />
       {periodos.length === 0 ? <p className="vacio">Aún no se genera ningún mes.</p> : (
         <table className="tabla">
           <thead><tr><th>Mes</th><th className="der">Emitido</th><th className="der">Por cobrar</th><th>Deptos</th><th><span className="solo-lector">Acciones</span></th></tr></thead>
@@ -209,10 +228,21 @@ function Circular({ api }) {
     <form className="form-admin" onSubmit={enviar} noValidate aria-labelledby="ci-titulo">
       <h3 id="ci-titulo">Enviar una circular</h3>
       <p className="ayuda">Se envía por correo a todos los residentes activos que tengan correo registrado.</p>
+      <CoberturaComunicaciones api={api} />
       <Campo id="ci-asunto" label="Asunto" error={err.asunto}><input id="ci-asunto" value={asunto} onChange={(e) => setAsunto(e.target.value)} maxLength={150} aria-invalid={!!err.asunto} aria-describedby={err.asunto ? "ci-asunto-error" : undefined} /></Campo>
       <Campo id="ci-cuerpo" label="Mensaje" error={err.cuerpo} ayuda="Una línea en blanco separa los párrafos.">
         <textarea id="ci-cuerpo" rows={8} maxLength={10000} value={cuerpo} onChange={(e) => setCuerpo(e.target.value)} aria-invalid={!!err.cuerpo} aria-describedby={err.cuerpo ? "ci-cuerpo-error" : "ci-cuerpo-ayuda"} />
       </Campo>
+      {(asunto.trim() || cuerpo.trim()) && (
+        <aside className="vista-previa-correo" aria-label="Vista previa del correo">
+          <div className="vista-previa-cab">Vista previa del correo</div>
+          <h4>{asunto.trim() || "(Sin asunto)"}</h4>
+          <p className="ayuda">Estimado(a) residente:</p>
+          <div className="vista-previa-cuerpo">
+            {cuerpo.trim() ? cuerpo.trim().split(/\n{2,}/).map((p, idx) => <p key={idx}>{p}</p>) : <p className="vacio">Escribe el contenido para previsualizarlo…</p>}
+          </div>
+        </aside>
+      )}
       <div className="acciones"><button className="btn" disabled={busy}>Enviar a los residentes</button></div>
       <Aviso msg={msg} />
     </form>

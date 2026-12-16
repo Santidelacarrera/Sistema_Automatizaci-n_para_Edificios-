@@ -13,7 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import events
+from .. import events, tasks
 from ..config import ahora_local, hoy_local, utcnow
 from ..db import get_db
 from ..models import (AvisoPago, Cargo, Comunicado, Edificio, Encomienda, EspacioComun, EstadoVisita, Pago,
@@ -21,7 +21,7 @@ from ..models import (AvisoPago, Cargo, Comunicado, Edificio, Encomienda, Espaci
 from ..schemas import (AvisoPagoIn, ComunicadoIn, ComunicadoPatch, EncomiendaIn, EntregaIn, EspacioPatch,
                        InteresesIn, ResolverAvisoIn)
 from ..security import Principal, current_user, require_roles, tenant_of
-from ..services import finance
+from ..services import email, finance, notifications, whatsapp
 from ..services.cache import cache_get, cache_invalidate, cache_set
 from ..services.reconciliation import _aplicar, pago_de_cartola_para, pago_sin_match_para
 from ..services.transactions import bloquear_edificio
@@ -38,6 +38,12 @@ def _ed(db: Session, user: Principal, edificio_id: str) -> Edificio:
     if not ed:
         raise HTTPException(404, "Edificio no existe")
     return ed
+
+
+def _despachar_outbox() -> None:
+    """Dispara entrega outbox solo si hay algún canal externo configurado (siempre post-commit)."""
+    if email.configurado() or whatsapp.configurado():
+        tasks.disparar_outbox()
 
 
 def _unidad(db: Session, user: Principal, ed: Edificio, unidad_id: int | None) -> Unidad:
@@ -90,8 +96,11 @@ def publicar_comunicado(edificio_id: str, body: ComunicadoIn, user: Admin, db: S
     c = Comunicado(edificio_id=ed.id, autor_id=user.residente_id, **body.model_dump())
     db.add(c)
     db.flush()
+    residentes = db.scalars(select(Residente).where(Residente.edificio_id == ed.id, Residente.activo.is_(True))).all()
+    notifications.notificar(db, ed.id, residentes, c.titulo, c.cuerpo, clave=f"comunicado:{c.id}", externos=True)
     events.publish(db, ed.id, "comunicado.publicado", {"comunicado_id": c.id, "titulo": c.titulo})
     db.commit()
+    _despachar_outbox()
     return {"id": c.id}
 
 
@@ -138,9 +147,24 @@ def recibir_encomienda(edificio_id: str, body: EncomiendaIn, user: Staff, db: Se
                    **body.model_dump(exclude={"unidad_id"}))
     db.add(e)
     db.flush()
+    residentes = db.scalars(select(Residente).where(
+        Residente.edificio_id == ed.id, Residente.unidad_id == u.id, Residente.activo.is_(True))).all()
+    titulo_enc = f"Nueva encomienda en conserjería ({e.transportista})"[:160] if e.transportista else "Nueva encomienda en conserjería"
+    partes = [f"Departamento {u.numero}: recibió encomienda"]
+    if e.transportista:
+        partes.append(f"vía {e.transportista}")
+    if e.remitente:
+        partes.append(f"de {e.remitente}")
+    if e.descripcion:
+        partes.append(f"({e.descripcion})")
+    notifications.notificar(
+        db, ed.id, residentes, titulo_enc, " ".join(partes) + ". Puede retirarla en conserjería.",
+        clave=f"encomienda:{e.id}", externos=True,
+    )
     events.publish(db, ed.id, "encomienda.recibida",
                    {"encomienda_id": e.id, "unidad_id": u.id, "transportista": e.transportista})
     db.commit()
+    _despachar_outbox()
     cache_invalidate(f"dash:{ed.id}")
     return {"id": e.id}
 
@@ -250,7 +274,8 @@ def resolver_aviso(edificio_id: str, aviso_id: int, body: ResolverAvisoIn, user:
             ya_conciliado = True
             db.flush()
             events.publish(db, ed.id, "pago.conciliado", {"unidad_id": a.unidad_id, "monto": float(p_pend.monto),
-                                                           "deuda": finance.deuda_unidad(db, a.unidad_id)})
+                                                           "deuda": finance.deuda_unidad(db, a.unidad_id),
+                                                           "clave": f"aviso_pago:{a.id}:aprobado"})
         elif not db.scalar(select(Pago.id).where(Pago.edificio_id == ed.id, Pago.ref_banco == ref)):
             pago = Pago(edificio_id=ed.id, unidad_id=a.unidad_id, monto=a.monto, fecha=a.fecha_transferencia,
                         referencia=f"Transferencia {a.banco} op. {a.nro_operacion}"[:200], ref_banco=ref,
@@ -259,11 +284,25 @@ def resolver_aviso(edificio_id: str, aviso_id: int, body: ResolverAvisoIn, user:
             excedente = _aplicar(db, a.unidad_id, float(a.monto), pago)
             db.flush()
             events.publish(db, ed.id, "pago.conciliado", {"unidad_id": a.unidad_id, "monto": float(a.monto),
-                                                           "deuda": finance.deuda_unidad(db, a.unidad_id)})
+                                                           "deuda": finance.deuda_unidad(db, a.unidad_id),
+                                                           "clave": f"aviso_pago:{a.id}:aprobado"})
         a.estado = "aprobado"
     else:
         a.estado = "rechazado"
+    residentes = db.scalars(select(Residente).where(
+        Residente.edificio_id == ed.id, Residente.unidad_id == a.unidad_id, Residente.activo.is_(True))).all()
+    if a.estado == "aprobado":
+        titulo_av = "Aviso de pago aprobado"
+        texto_av = f"Tu transferencia de ${float(a.monto):,.0f} ({a.banco}, op. {a.nro_operacion}) fue aprobada y aplicada a tu cuenta."
+    else:
+        titulo_av = "Aviso de pago rechazado"
+        texto_av = f"Tu aviso de transferencia ({a.banco}, op. {a.nro_operacion}) fue rechazado. Motivo: {a.motivo}"
+    notifications.notificar(
+        db, ed.id, residentes, titulo_av, texto_av,
+        clave=f"aviso_pago:{a.id}:{a.estado}", externos=True,
+    )
     db.commit()
+    _despachar_outbox()
     cache_invalidate(f"dash:{ed.id}")
     return {"id": a.id, "estado": a.estado, "excedente": excedente, "ya_conciliado": ya_conciliado}
 
@@ -524,6 +563,7 @@ def comunicado_por_torre(edificio_id: str, body: dict, user: Admin, db: Session 
     notificar(db, ed.id, residentes, com.titulo, cuerpo, clave=f"torre:{torre}:{com.id}")
     events.publish(db, ed.id, "comunicado.publicado", {"comunicado_id": com.id, "titulo": com.titulo, "torre": torre})
     db.commit()
+    _despachar_outbox()
     return {"id": com.id, "torre": torre, "unidades": len(uids), "notificados": len(residentes)}
 
 
@@ -557,7 +597,6 @@ def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
     """Aprueba o rechaza una reserva de espacio común (08.14)."""
     from ..models import Cargo
     from ..operations_models import BloqueoEspacio
-    from ..services.notifications import notificar
     ed = _ed(db, user, edificio_id)
     bloquear_edificio(db, ed.id)
     r = db.scalar(select(ReservaEspacio).where(
@@ -601,12 +640,13 @@ def resolver_reserva(edificio_id: str, reserva_id: int, body: dict, user: Admin,
     motivo = str(body.get("motivo") or "").strip()[:160]
     residentes = db.scalars(select(Residente).where(
         Residente.edificio_id == ed.id, Residente.unidad_id == r.unidad_id, Residente.activo.is_(True))).all()
-    notificar(
+    notifications.notificar(
         db, ed.id, residentes, f"Reserva {r.estado}",
         motivo or f"Su reserva #{r.id} pasó a estado {r.estado}.",
-        clave=f"reserva:{r.id}:{r.estado}", externos=False,
+        clave=f"reserva:{r.id}:{r.estado}", externos=True,
     )
     db.commit()
+    _despachar_outbox()
     cache_invalidate(f"dash:{ed.id}")
     return {"id": r.id, "estado": r.estado}
 

@@ -198,6 +198,30 @@ def prueba_correo(edificio_id: str, request: Request, user: Admin, db: Session =
     return {"estado": res.estado, "motivo": res.motivo, "destino": destino}
 
 
+@router.get("/comunicaciones/cobertura")
+def cobertura_comunicaciones(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
+    from ..services import push_sms
+    edificio(db, user, edificio_id)
+    residentes = db.scalars(select(Residente).where(
+        Residente.edificio_id == edificio_id, Residente.activo.is_(True))).all()
+    activos = len(residentes)
+    con_correo = sum(1 for r in residentes if (r.email or "").strip())
+    con_telefono = sum(1 for r in residentes if (r.telefono or "").strip())
+    sin_contacto = sum(1 for r in residentes if not ((r.email or "").strip() or (r.telefono or "").strip()))
+    return {
+        "activos": activos,
+        "con_correo": con_correo,
+        "sin_correo": activos - con_correo,
+        "con_telefono": con_telefono,
+        "sin_telefono": activos - con_telefono,
+        "sin_contacto": sin_contacto,
+        "correo_configurado": email.configurado(),
+        "whatsapp_configurado": whatsapp.configurado(),
+        "sms_configurado": push_sms.sms_configurado(),
+        "push_configurado": push_sms.push_configurado(),
+    }
+
+
 @router.get("/proveedores")
 def proveedores(edificio_id: str, user: Admin, limit: int = Query(100, ge=1, le=500),
                 offset: int = Query(0, ge=0), db: Session = Depends(get_db)):

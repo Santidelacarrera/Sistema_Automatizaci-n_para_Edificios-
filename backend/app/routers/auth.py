@@ -125,10 +125,13 @@ def solicitar_recuperacion(body: RecuperarSolicitarIn, request: Request, db: Ses
         func.lower(Residente.email) == correo,
         Residente.activo.is_(True),
     ))
-    if r and r.rol != Rol.superadmin:
-        ed = db.get(Edificio, r.edificio_id)
-        if not ed or not ed.activo:
+    nombre_edificio = edificio_id
+    if r:
+        ed_rec = db.get(Edificio, r.edificio_id)
+        if r.rol != Rol.superadmin and (not ed_rec or not ed_rec.activo):
             r = None
+        elif ed_rec:
+            nombre_edificio = ed_rec.nombre
     token_claro = None
     if r:
         db.execute(update(TokenRecuperacion).where(
@@ -145,7 +148,12 @@ def solicitar_recuperacion(body: RecuperarSolicitarIn, request: Request, db: Ses
     if r and token_claro:
         from ..services import email as svc_email
         if svc_email.configurado():
-            cuerpo = f"<p>Código temporal de recuperación (expira en 15 min): <b>{token_claro}</b></p>"
+            cuerpo = svc_email.render(
+                svc_email.PLANTILLA_NOTIFICACION,
+                edificio=nombre_edificio,
+                titulo="Recuperación de acceso",
+                mensaje=f"Tu código temporal de recuperación (expira en 15 minutos) es: {token_claro}",
+            )
             if settings.celery_eager:
                 threading.Thread(
                     target=svc_email.enviar,
