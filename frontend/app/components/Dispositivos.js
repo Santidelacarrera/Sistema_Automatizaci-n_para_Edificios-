@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { mensajeError } from "../../lib/validar";
-import { Estado, fh } from "./ui";
+import { BannerProximamente, Estado, fh } from "./ui";
 
 function uuidSegura() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -35,6 +35,10 @@ export default function Dispositivos({ api, lista, recargar }) {
     finally { setBusy(false); }
   };
   return <>
+    <BannerProximamente
+      modulo="Controladores físicos ESP32 y relés"
+      detalle="Integración física en pausa para Fase 2. Las automatizaciones de comunicaciones, cobranza y mantenciones siguen funcionando sin hardware."
+    />
     <p className="nota">Las aperturas de esta sección se simulan en laboratorio. El control físico con ESP32 conserva su protocolo de acceso existente.</p>
     <Estado msg={msg} />
     <section className="gestion-card"><h3>Registrar controlador</h3><form className="gestion-form" onSubmit={async (e) => {

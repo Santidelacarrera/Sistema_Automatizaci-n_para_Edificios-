@@ -4,20 +4,21 @@ from pathlib import PurePath
 import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .. import tasks
 from ..config import hoy_local, utcnow
 from ..db import get_db
-from ..models import Edificio, Evento, Residente, Rol, Unidad
+from ..models import Edificio, Evento, IntentoLogin, Residente, Rol, Unidad
 from ..operations_models import (ComentarioIncidencia, Incidencia, Notificacion, OrdenTrabajo,
                                   PlanMantenimiento, Proveedor)
 from ..operation_schemas import (ActivoIn, ComentarioIn, IncidenciaIn, IncidenciaPatch, OrdenEstado,
                                  OrdenIn, PlanIn, ProveedorIn)
 from ..security import Principal, current_user, require_roles, tenant_of
-from ..services import access
+from ..services import access, email, notifications, whatsapp
 from ..services.cache import cache_invalidate
 from ..services.notifications import administradores, notificar
 from ..services.transactions import bloquear_edificio
@@ -134,6 +135,67 @@ def entregas(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
     return [ficha(n, "id residente_id canal estado intentos ultimo_error creado") for n in db.scalars(
         select(Notificacion).where(Notificacion.edificio_id == edificio_id, Notificacion.canal != "app")
         .order_by(Notificacion.id.desc()).limit(100))]
+
+
+@router.get("/notificaciones/entregas/resumen")
+def resumen_entregas_endpoint(edificio_id: str, user: Admin, db: Session = Depends(get_db)):
+    edificio(db, user, edificio_id)
+    return notifications.resumen_entregas(db, edificio_id)
+
+
+@router.post("/notificaciones/entregas/reintentar")
+def reintentar_entregas(
+    edificio_id: str,
+    user: Admin,
+    body: dict | None = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    edificio(db, user, edificio_id, True)
+    ids: list[int] | None = None
+    if body is not None:
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Cuerpo inválido")
+        raw_ids = body.get("ids")
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list) or len(raw_ids) > 200:
+                raise HTTPException(422, "ids debe ser una lista de hasta 200 identificadores")
+            ids = [_int_val(x, "id") for x in raw_ids]
+    reencoladas = notifications.reintentar_fallidos(db, edificio_id, ids)
+    auditar(db, user, edificio_id, "notificaciones.reintento", edificio_id, reencoladas=reencoladas)
+    db.commit()
+    if reencoladas > 0 and (email.configurado() or whatsapp.configurado()):
+        tasks.entregar_outbox.delay()
+    return {"reencoladas": reencoladas}
+
+
+@router.post("/comunicaciones/prueba-correo")
+def prueba_correo(edificio_id: str, request: Request, user: Admin, db: Session = Depends(get_db)):
+    from .auth import _bloqueado, _ip
+    ed = edificio(db, user, edificio_id, False)
+    ip = _ip(request)
+    clave_tst = f"prueba_correo:{user.residente_id}"
+    espera = _bloqueado(db, clave_tst, ip)
+    if espera:
+        raise HTTPException(
+            429,
+            f"Demasiadas pruebas de correo seguidas. Intente en {espera} minuto(s).",
+            headers={"Retry-After": str(espera * 60)},
+        )
+    actor = db.get(Residente, user.residente_id)
+    destino = (actor.email or "").strip() if actor else ""
+    if not destino or not email_valido(destino):
+        raise HTTPException(422, "Tu cuenta de administrador no tiene un correo válido configurado")
+    db.add(IntentoLogin(clave=clave_tst, ip=ip, exitoso=False))
+    html = email.render(
+        email.PLANTILLA_NOTIFICACION,
+        edificio=ed.nombre,
+        titulo="Prueba de correo saliente",
+        mensaje=f"Este es un correo de verificación enviado por {actor.nombre} desde el centro de comunicaciones.",
+    )
+    res = email.enviar(destino, f"Prueba de correo — {ed.nombre}", html)
+    auditar(db, user, edificio_id, "comunicaciones.prueba_correo", edificio_id, estado=res.estado)
+    db.commit()
+    return {"estado": res.estado, "motivo": res.motivo, "destino": destino}
 
 
 @router.get("/proveedores")

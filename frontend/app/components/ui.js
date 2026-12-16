@@ -40,6 +40,18 @@ export function useLista(cargarFn, dep = []) {
   return [lista, recargar, err];
 }
 
+export function BannerProximamente({ modulo, detalle }) {
+  return (
+    <aside className="banner-prox" aria-label="Módulo próximamente">
+      <div className="banner-prox-cab">
+        <span className="pill-prox-lg">Próximamente · Fase 2</span>
+        <strong>{modulo}</strong>
+      </div>
+      <p>{detalle}</p>
+    </aside>
+  );
+}
+
 // Mensaje de resultado: el estado se dice con icono y texto, no sólo con color.
 export function Estado({ msg }) {
   if (!msg) return null;

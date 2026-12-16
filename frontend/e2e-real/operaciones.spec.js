@@ -551,3 +551,21 @@ test("administración: descarga plantilla CSV, simula e importa nómina real", a
   await expect(page.getByRole("cell", { name: "Lucía Campos", exact: true })).toBeVisible();
 });
 
+test("hardware muestra Próximamente · Fase 2 y centro outbox funciona", async ({ page }) => {
+  await entrar(page);
+
+  await page.getByRole("button", { name: "Portón", exact: true }).click();
+  await expect(page.getByText("Próximamente · Fase 2")).toBeVisible();
+
+  await page.getByRole("button", { name: "Administración", exact: true }).click();
+  await page.getByRole("button", { name: "Tags RFID", exact: true }).click();
+  await expect(page.getByText("Próximamente · Fase 2")).toBeVisible();
+
+  await page.getByRole("button", { name: "Gestión comunitaria", exact: true }).click();
+  await page.getByRole("button", { name: "Automatizaciones", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Centro de comunicaciones y entregas (Outbox)" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Enviar correo de prueba" }).click();
+  await expect(page.getByText(/Prueba de correo|Correo de prueba enviado/)).toBeVisible();
+});
+

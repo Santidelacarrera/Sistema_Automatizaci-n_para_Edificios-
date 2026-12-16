@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { mensajeError } from "../../lib/validar";
+import { BannerProximamente } from "./ui";
 
 export const MODOS = [
   { valor: "sticker_o_patente", titulo: "Sticker o patente", texto: "Abre con cualquiera de las dos. Es lo más cómodo; si alguien copia el sticker, puede abrir sin el auto." },
@@ -96,6 +97,10 @@ export default function AjustesAcceso({ api }) {
   const modo = MODOS.find((m) => m.valor === a.modo_acceso);
   return (
     <>
+    <BannerProximamente
+      modulo="Modos de lectura y claves de lectores físicos"
+      detalle="Los ajustes de hardware para lectores y antenas quedan listos para Fase 2. Puedes conservar la configuración o volver a ajustarla cuando conecten el portón físico."
+    />
     <form className="form-admin" onSubmit={guardar} noValidate aria-labelledby="ajustes-titulo">
       <h3 id="ajustes-titulo">Cómo abre el portón</h3>
       <fieldset className="modos">

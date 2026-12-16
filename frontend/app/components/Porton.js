@@ -1,4 +1,5 @@
 import Placa from "./Placa";
+import { BannerProximamente } from "./ui";
 
 const hora = (iso) => new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const esPatente = (t, fuente) => fuente === "patente" || /^[A-Z]{2}[A-Z0-9]{2}\d{2}$/.test(t) || /^[A-Z]{4}\d{2}$/.test(t) || /^[A-Z]{2,4}\d{2,3}$/.test(t);
@@ -24,6 +25,10 @@ export default function Porton({ accesos, data }) {
         <h2>Portón</h2>
         <p>{total} patentes registradas, {sticker} con sticker. Cada lectura muestra si vino del sticker, de la patente o de un código QR, y por qué abrió o no.</p>
       </header>
+      <BannerProximamente
+        modulo="Control automático de portón y cámaras LPR"
+        detalle="El hardware físico en terreno (portón automático, antenas UHF y lectura LPR) queda en pausa para una etapa posterior. Mientras tanto, la automatización de correos, notificaciones, cobranza, conserjería y visitas QR opera con normalidad."
+      />
       {accesos.length === 0 && <p className="vacio">Aún no hay lecturas. Cuando un auto pase frente al lector aparecerá aquí.</p>}
       <ol className="pasadas">
         {accesos.map((a) => {

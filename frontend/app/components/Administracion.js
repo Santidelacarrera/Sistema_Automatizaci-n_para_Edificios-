@@ -3,9 +3,10 @@ import { erroresRegla, erroresResidente, mensajeError } from "../../lib/validar"
 
 import AjustesAcceso from "./AjustesAcceso";
 import PruebaAlcance from "./PruebaAlcance";
-import { Cargando } from "./ui";
+import { BannerProximamente, Cargando } from "./ui";
 
 const SECCIONES = [["residentes", "Residentes"], ["tags", "Tags RFID"], ["reglas", "Reglas"], ["acceso", "Acceso"], ["alcance", "Prueba de alcance"]];
+const SECCIONES_PROX = new Set(["tags", "acceso", "alcance"]);
 const ROLES = { residente: "Residente", admin: "Administrador", conserje: "Conserje" };
 const TIPO_REGLA = {
   horario: "Horario permitido",
@@ -130,6 +131,10 @@ function Residentes({ api, data, onChange }) {
 
   return (
     <div className="admin-seccion">
+      <BannerProximamente
+        modulo="Stickers vehiculares y tags RFID"
+        detalle="El hardware físico de portón queda en pausa para Fase 2. Puedes pre-registrar tags si deseas, mientras comunicaciones, cobranza y portería funcionan al 100 %."
+      />
       {lista === null ? <Cargando /> : lista.length === 0 ? (
         <p className="vacio">No hay residentes registrados todavía.</p>
       ) : (
@@ -256,6 +261,10 @@ function Tags({ api, data, onChange }) {
 
   return (
     <div className="admin-seccion">
+      <BannerProximamente
+        modulo="Stickers vehiculares y tags RFID"
+        detalle="El hardware físico de portón queda en pausa para Fase 2. Puedes pre-registrar tags si deseas, mientras comunicaciones, cobranza y portería funcionan al 100 %."
+      />
       {lista === null ? <Cargando /> : lista.length === 0 ? (
         <p className="vacio">No hay tags registrados todavía.</p>
       ) : (
@@ -555,7 +564,9 @@ export default function Administracion({ api, data, onChange }) {
       </header>
       <nav className="subtabs" aria-label="Sección de administración">
         {secciones.map(([k, t]) => (
-          <button key={k} type="button" className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>{t}</button>))}
+          <button key={k} type="button" className={seccion === k ? "tab on" : "tab"} aria-current={seccion === k ? "true" : undefined} onClick={() => setSeccion(k)}>
+            {t}{SECCIONES_PROX.has(k) && <span className="pill-prox" aria-hidden="true">Próx.</span>}
+          </button>))}
       </nav>
       {seccion === "residentes" && <Residentes api={api} data={data} onChange={onChange} />}
       {seccion === "tags" && <Tags api={api} data={data} onChange={onChange} />}

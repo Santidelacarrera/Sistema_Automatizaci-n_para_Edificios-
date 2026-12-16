@@ -1,6 +1,5 @@
 """Outbox transaccional. Nunca hace llamadas de red al crear una notificación."""
 from datetime import timedelta
-from html import escape
 from uuid import uuid4
 
 from sqlalchemy import select, update
@@ -60,11 +59,16 @@ def administradores(db, edificio_id):
 _SIN_DESTINO = object()
 
 
-def _entregar_datos_externos(canal: str, titulo: str, texto: str, dest_email: str, dest_tel: str, endpoints: list[str]):
+def _entregar_datos_externos(canal: str, titulo: str, texto: str, dest_email: str, dest_tel: str,
+                             endpoints: list[str], edificio_nombre: str = "Administración"):
     if canal == "email":
         if not dest_email:
             return _SIN_DESTINO
-        return email.enviar(dest_email, titulo, f"<p>{escape(texto)}</p>")
+        es_html = (texto or "").lstrip().lower().startswith(("<!doctype", "<html"))
+        html = texto if es_html else email.render(
+            email.PLANTILLA_NOTIFICACION, edificio=edificio_nombre, titulo=titulo, mensaje=texto,
+        )
+        return email.enviar(dest_email, titulo, html)
     if canal == "whatsapp":
         if not dest_tel:
             return _SIN_DESTINO
@@ -85,12 +89,15 @@ def _entregar_datos_externos(canal: str, titulo: str, texto: str, dest_email: st
     return _SIN_DESTINO
 
 
-def _entregar_canal(db, n: Notificacion, r: Residente):
+def _entregar_canal(db, n: Notificacion, r: Residente, ed: Edificio | None = None):
     endpoints = []
     if n.canal == "push":
         endpoints = list(db.scalars(select(SuscripcionPush.endpoint).where(
             SuscripcionPush.edificio_id == n.edificio_id, SuscripcionPush.residente_id == r.id)).all())
-    return _entregar_datos_externos(n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints)
+    return _entregar_datos_externos(
+        n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints,
+        ed.nombre if ed else "Administración",
+    )
 
 
 def procesar(db, limite=50):
@@ -108,7 +115,7 @@ def procesar(db, limite=50):
         motivo = ""
         n.intentos += 1
         try:
-            res = _entregar_canal(db, n, r)
+            res = _entregar_canal(db, n, r, ed)
             if res is _SIN_DESTINO:
                 n.intentos -= 1
                 n.estado = "cancelado"
@@ -164,16 +171,16 @@ def procesar_desacoplado(session_factory, limite=50):
             n.intentos += 1
             n.proximo_intento = ahora + timedelta(minutes=5)
             endpoints = push_map.get((n.edificio_id, r.id), []) if n.canal == "push" else []
-            trabajos.append((n.id, n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints, n.intentos))
+            trabajos.append((n.id, n.canal, n.titulo, n.texto, r.email or "", r.telefono or "", endpoints, n.intentos, ed.nombre))
         db.commit()
 
-    for nid, canal, titulo, texto, dest_email, dest_tel, endpoints, intento_actual in trabajos:
+    for nid, canal, titulo, texto, dest_email, dest_tel, endpoints, intento_actual, ed_nombre in trabajos:
         motivo = ""
         sin_destino = False
         enviado_ok = False
         transitorio = True
         try:
-            res = _entregar_datos_externos(canal, titulo, texto, dest_email, dest_tel, endpoints)
+            res = _entregar_datos_externos(canal, titulo, texto, dest_email, dest_tel, endpoints, ed_nombre)
             if res is _SIN_DESTINO:
                 sin_destino = True
             elif res.estado == "enviado":
@@ -206,3 +213,47 @@ def procesar_desacoplado(session_factory, limite=50):
                 resultado["fallidos"] += 1
             db.commit()
     return resultado
+
+
+def reintentar_fallidos(db, edificio_id: str, ids: list[int] | None = None) -> int:
+    """Reencola entregas externas fallidas de un edificio para que el worker las reintente sin duplicar filas."""
+    from .transactions import bloquear_edificio
+    bloquear_edificio(db, edificio_id)
+    stmt = (
+        update(Notificacion)
+        .where(
+            Notificacion.edificio_id == edificio_id,
+            Notificacion.canal != "app",
+            Notificacion.estado == "fallido",
+        )
+    )
+    if ids:
+        stmt = stmt.where(Notificacion.id.in_(ids))
+    res = db.execute(stmt.values(estado="pendiente", intentos=0, proximo_intento=utcnow(), ultimo_error=""))
+    db.flush()
+    return int(res.rowcount or 0)
+
+
+def resumen_entregas(db, edificio_id: str) -> dict:
+    """Conteo agregado de entregas externas por estado y canal mediante una sola consulta SQL."""
+    from sqlalchemy import func
+    estados = ("pendiente", "enviando", "reintento", "enviado", "fallido", "cancelado")
+    resumen = {est: 0 for est in estados}
+    por_canal: dict[str, dict[str, int]] = {}
+    filas = db.execute(
+        select(Notificacion.canal, Notificacion.estado, func.count(Notificacion.id))
+        .where(Notificacion.edificio_id == edificio_id, Notificacion.canal != "app")
+        .group_by(Notificacion.canal, Notificacion.estado)
+    ).all()
+    total = 0
+    for canal, est, cnt in filas:
+        n = int(cnt or 0)
+        total += n
+        if est in resumen:
+            resumen[est] += n
+        canal_dict = por_canal.setdefault(canal, {"total": 0})
+        canal_dict[est] = canal_dict.get(est, 0) + n
+        canal_dict["total"] += n
+    resumen["total"] = total
+    resumen["por_canal"] = por_canal
+    return resumen

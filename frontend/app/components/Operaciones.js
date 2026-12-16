@@ -43,6 +43,8 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
   const [registrosComunidad, setRegistrosComunidad] = useState([]);
   const [anomalias, setAnomalias] = useState(null);
   const [auditoria, setAuditoria] = useState(null);
+  const [entregasResumen, setEntregasResumen] = useState(null);
+  const [entregasLista, setEntregasLista] = useState([]);
   const apiRef = useRef(api); apiRef.current = api;
   const secuencia = useRef(0);
   const detalleSeq = useRef(0);
@@ -71,6 +73,15 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
       } else if (seccion === "proveedores" && esAdmin) {
         const kpis = await request("GET", "/proveedores/kpis");
         if (ticket === secuencia.current) setProvKpis(kpis || []);
+      } else if (seccion === "automatizaciones" && esAdmin) {
+        const [resEnt, listaEnt] = await Promise.all([
+          request("GET", "/notificaciones/entregas/resumen"),
+          request("GET", "/notificaciones/entregas"),
+        ]);
+        if (ticket === secuencia.current) {
+          setEntregasResumen(resEnt || null);
+          setEntregasLista(listaEnt || []);
+        }
       }
     } catch (e) { if (ticket === secuencia.current) setMsg({ ok: false, t: mensajeError(e) }); }
   };
@@ -123,7 +134,7 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
       {Object.entries(TITULOS).filter(([k]) => esAdmin || !["resumen", "proveedores", "contabilidad", "personal", "ia", "automatizaciones", "dispositivos", "soporte", "suscripcion"].includes(k)).map(([k, v]) =>
         <button key={k} type="button" className={`tab ${tab === k ? "on" : ""}`} aria-current={tab === k ? "page" : undefined} onClick={() => {
           if (k !== tab) { secuencia.current++; detalleSeq.current++; setDatos(null); setDetalle(null); setRespuesta(null); setTab(k); }
-        }}>{v}</button>)}
+        }}>{v}{k === "dispositivos" && <span className="pill-prox" aria-hidden="true">Próx.</span>}</button>)}
     </nav>
     <Estado msg={msg} />
     {!datos && !msg && <p role="status">Cargando…</p>}
@@ -388,17 +399,68 @@ export default function Operaciones({ api, esAdmin, unidades = [], onChange }) {
         {!n.leido ? <button className="mini" disabled={busy} onClick={() => accion(() => request("POST", `/notificaciones/${n.id}/leer`), "Notificación marcada como leída.")}>Marcar como leída</button> : <span className="etq">Leída</span>}</li>)}</ul>
     </>}
 
-    {tab === "automatizaciones" && datos && esAdmin && <section className="gestion-card"><h3>Reglas de seguimiento</h3>
-      <p>Crean incidencias programadas y avisos dentro de la aplicación. Los pagos y aperturas requieren una acción autorizada.</p>
-      <form className="gestion-form" key={JSON.stringify(datos)} onSubmit={async (e) => {
-        e.preventDefault(); const d = datosForm(e); await accion(() => request("PUT", "/automatizaciones", { activa: d.activa === "on", recordatorios_pago: d.recordatorios_pago === "on", contratos_dias: Number(d.contratos_dias), max_notificaciones: Number(d.max_notificaciones) }));
-      }}><label className="gestion-checkbox"><input name="activa" type="checkbox" defaultChecked={datos.activa} />Automatizaciones activas</label>
-        <label className="gestion-checkbox"><input name="recordatorios_pago" type="checkbox" defaultChecked={datos.recordatorios_pago} />Recordar deudas vencidas</label>
-        <label>Avisar vencimientos con anticipación (días)<input name="contratos_dias" type="number" min="0" max="365" defaultValue={datos.contratos_dias} required /></label>
-        <label>Máximo de avisos por ejecución<input name="max_notificaciones" type="number" min="1" max="1000" defaultValue={datos.max_notificaciones} required /></label>
-        <button className="btn" disabled={busy}>Guardar automatizaciones</button></form>
-      <button className="btn sec" disabled={busy} onClick={() => accion(() => request("POST", "/automatizaciones/ejecutar"), "Reglas revisadas; consulte las incidencias y notificaciones.")}>Ejecutar revisión ahora</button>
-    </section>}
+    {tab === "automatizaciones" && datos && esAdmin && <>
+      <section className="gestion-card"><h3>Reglas de seguimiento y avisos</h3>
+        <p>Programan incidencias preventivas y envían avisos en la app y por canales externos configurados (correo, WhatsApp, SMS o push). Pagos y aperturas siempre requieren autorización.</p>
+        <form className="gestion-form" key={JSON.stringify(datos)} onSubmit={async (e) => {
+          e.preventDefault(); const d = datosForm(e); await accion(() => request("PUT", "/automatizaciones", { activa: d.activa === "on", recordatorios_pago: d.recordatorios_pago === "on", contratos_dias: Number(d.contratos_dias), max_notificaciones: Number(d.max_notificaciones) }));
+        }}><label className="gestion-checkbox"><input name="activa" type="checkbox" defaultChecked={datos.activa} />Automatizaciones activas</label>
+          <label className="gestion-checkbox"><input name="recordatorios_pago" type="checkbox" defaultChecked={datos.recordatorios_pago} />Recordar deudas vencidas</label>
+          <label>Avisar vencimientos con anticipación (días)<input name="contratos_dias" type="number" min="0" max="365" defaultValue={datos.contratos_dias} required /></label>
+          <label>Máximo de avisos por ejecución<input name="max_notificaciones" type="number" min="1" max="1000" defaultValue={datos.max_notificaciones} required /></label>
+          <button className="btn" disabled={busy}>Guardar automatizaciones</button></form>
+        <button className="btn sec" disabled={busy} onClick={() => accion(() => request("POST", "/automatizaciones/ejecutar"), "Reglas revisadas; consulte las incidencias y notificaciones.")}>Ejecutar revisión ahora</button>
+      </section>
+      <section className="gestion-card">
+        <h3>Centro de comunicaciones y entregas (Outbox)</h3>
+        <p className="nota">Cada gasto común, circular y recordatorio se guarda en base de datos antes de despacharse. Ante cortes del proveedor de correo o mensajería no se pierden destinatarios.</p>
+        {entregasResumen && (
+          <div className="gestion-indicadores">
+            <article><span>Enviados</span><strong>{entregasResumen.enviado || 0}</strong></article>
+            <article><span>En cola / reintento</span><strong>{(entregasResumen.pendiente || 0) + (entregasResumen.reintento || 0) + (entregasResumen.enviando || 0)}</strong></article>
+            <article><span>Fallidos</span><strong>{entregasResumen.fallido || 0}</strong></article>
+            <article><span>Cancelados</span><strong>{entregasResumen.cancelado || 0}</strong></article>
+          </div>
+        )}
+        <div className="acciones">
+          <button type="button" className="btn" disabled={busy} onClick={async () => {
+            if (busy) return;
+            setBusy(true); setMsg(null);
+            try {
+              const r = await request("POST", "/comunicaciones/prueba-correo", {});
+              const ok = r.estado === "enviado";
+              setMsg({ ok, t: ok ? `Correo de prueba enviado a ${r.destino}.` : `Prueba de correo (${r.estado}): ${r.motivo || "revise la configuración SMTP"}` });
+              await cargar("automatizaciones");
+            } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+            finally { setBusy(false); }
+          }}>Enviar correo de prueba</button>
+          <button type="button" className="btn sec" disabled={busy || !(entregasResumen?.fallido > 0)} onClick={async () => {
+            if (busy) return;
+            setBusy(true); setMsg(null);
+            try {
+              const r = await request("POST", "/notificaciones/entregas/reintentar", {});
+              setMsg({ ok: true, t: `${r.reencoladas} entrega(s) reencoladas para envío.` });
+              await cargar("automatizaciones");
+            } catch (e) { setMsg({ ok: false, t: mensajeError(e) }); }
+            finally { setBusy(false); }
+          }}>Reintentar fallidos</button>
+        </div>
+        {entregasLista.length === 0 ? <p className="vacio">Sin entregas externas registradas todavía.</p> : (
+          <table className="tabla">
+            <thead><tr><th>Canal</th><th>Estado</th><th>Intentos</th><th>Detalle</th><th>Fecha</th></tr></thead>
+            <tbody>{entregasLista.slice(0, 20).map((it) => (
+              <tr key={it.id}>
+                <td>{it.canal}</td>
+                <td><span className="etq">{it.estado}</span></td>
+                <td className="n">{it.intentos}</td>
+                <td>{it.ultimo_error || "—"}</td>
+                <td>{fh(it.creado)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </section>
+    </>}
 
     {tab === "contabilidad" && datos && esAdmin && <>
       <div className="gestion-indicadores">

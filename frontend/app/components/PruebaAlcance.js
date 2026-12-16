@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { mensajeError } from "../../lib/validar";
+import { BannerProximamente } from "./ui";
 
 const hora = (iso) => new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const RESULTADOS = [["leyo", "Leyó"], ["parcial", "Leyó a veces"], ["no_leyo", "No leyó"]];
@@ -66,6 +67,10 @@ export default function PruebaAlcance({ api }) {
         <h2>Prueba de alcance</h2>
         <p>Camine despacio con el sticker hacia el lector. Anote la distancia en la que el portón deja de reaccionar. Esta pantalla se actualiza sola cada segundo.</p>
       </header>
+      <BannerProximamente
+        modulo="Pruebas de alcance de antenas UHF en terreno"
+        detalle="Módulo reservado para la puesta en marcha física del portón en Fase 2; no se requiere para comunicaciones, gastos comunes ni conserjería."
+      />
 
       <section className="alcance-vivo" aria-labelledby="vivo-titulo">
         <h3 id="vivo-titulo">Lecturas en vivo</h3>

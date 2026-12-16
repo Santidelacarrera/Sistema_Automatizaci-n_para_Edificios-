@@ -19,13 +19,15 @@ def ejecutar(db, edificio_id, hoy=None):
     admins = administradores(db, edificio_id)
     limite = cfg.max_notificaciones if cfg else 100
     creadas, alertas, escaladas = 0, 0, 0
-    # Todo destinatario cuenta para el límite; sólo un aviso app por clave y día.
-    def avisar(destinatarios, titulo, texto, clave):
+    # Todo destinatario cuenta para el límite lógico; habilita outbox externo cuando los canales están configurados.
+    def avisar(destinatarios, titulo, texto, clave, externos=True):
         nonlocal alertas
         for r in destinatarios:
             if alertas >= limite:
                 break
-            alertas += notificar(db, edificio_id, [r], titulo, texto, clave, externos=False)
+            creadas_aviso = notificar(db, edificio_id, [r], titulo, texto, clave, externos=externos)
+            if creadas_aviso:
+                alertas += 1
 
     db.execute(update(ComandoAcceso).where(
         ComandoAcceso.edificio_id == edificio_id,
@@ -46,7 +48,7 @@ def ejecutar(db, edificio_id, hoy=None):
         db.flush()
         d.incidencia_id = inc.id
         creadas += 1
-        avisar(admins, "Controlador desconectado", d.nombre, f"dispositivo:{d.id}:inc:{inc.id}")
+        avisar(admins, "Controlador desconectado", d.nombre, f"dispositivo:{d.id}:inc:{inc.id}", externos=False)
         db.add(Evento(edificio_id=edificio_id, tipo="incidencia.dispositivo", payload={"recurso_id": inc.id, "dispositivo_id": d.id}))
 
     for p in db.scalars(select(PlanMantenimiento).where(PlanMantenimiento.edificio_id == edificio_id,

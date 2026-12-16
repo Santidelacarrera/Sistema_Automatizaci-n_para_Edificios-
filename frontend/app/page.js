@@ -65,7 +65,7 @@ function Login({ onOk }) {
       </div>
       <form className="entrada-form" onSubmit={submit}>
         <h1>Fachada</h1>
-        <p>{recModo ? "Recupere el acceso a su cuenta." : "Administre accesos, patentes, visitas y cobranza de su edificio."}</p>
+        <p>{recModo ? "Recupere el acceso a su cuenta." : "Comunicaciones, gastos comunes, conserjería y vida en comunidad en un solo lugar."}</p>
         {apiHasBackend() && !recModo && (<>
           <label>Edificio<input value={f.edificio_id} onChange={(e) => setF({ ...f, edificio_id: e.target.value })} placeholder="edificio_a" required /></label>
           <label>Correo<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required autoComplete="username" /></label>
@@ -92,11 +92,11 @@ function Login({ onOk }) {
         <button type="button" className="btn sec" disabled={busy} onClick={() => onOk(demoSession())}>Ver con datos de ejemplo</button>
       </form>
       <section className="landing-publica" aria-label="Información de la plataforma">
-        <h2>Plataforma integral de administración y automatización de edificios</h2>
+        <h2>Administración residencial pensada para comunidades reales</h2>
         <ul>
-          <li><strong>Finanzas y gastos comunes:</strong> prorrateo automático, conciliación bancaria, multas, fondo de reserva y reportes PDF.</li>
-          <li><strong>Portería y control de acceso:</strong> pases QR, visitas recurrentes, encomiendas, proveedores/delivery y laboratorio IoT.</li>
-          <li><strong>Comunidad y gobernanza:</strong> reservas con garantías, asambleas con actas PDF, encuestas y analítica asistida.</li>
+          <li><strong>Comunicaciones automáticas:</strong> envío transaccional de colillas, circulares, avisos de encomiendas y recordatorios por correo o WhatsApp sin pérdida de envíos.</li>
+          <li><strong>Finanzas y gastos comunes:</strong> prorrateo por alícuota, conciliación bancaria por cartola, fondo de reserva, convenios y reportes PDF.</li>
+          <li><strong>Conserjería y comunidad:</strong> libro de portería, visitas con QR, reservas, asambleas con actas PDF y control de portón físico (<em>Próximamente · Fase 2</em>).</li>
         </ul>
       </section>
     </main>
@@ -223,7 +223,16 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
       <header className="cab">
         <div className="cab-izq">
           <button type="button" className="btn-icono" aria-label="Alternar barra lateral" aria-expanded={sidebarAbierto} onClick={() => setSidebarAbierto((v) => !v)}>☰</button>
-          <div className="marca"><b>Fachada</b><span>{data.edificio.nombre}{sess.demo ? " · ejemplo" : ""}</span></div>
+          <div className="marca">
+            <svg aria-hidden="true" className="marca-icono" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 21V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v16" />
+              <path d="M14 9h5a1 1 0 0 1 1 1v11" />
+              <path d="M2 21h20" />
+              <path d="M7 8h2M7 12h2M7 16h2M17 13h1M17 17h1" />
+            </svg>
+            <b>Fachada</b>
+            <span>{data.edificio.nombre}{sess.demo ? " · ejemplo" : ""}</span>
+          </div>
         </div>
         {ES_SUPERADMIN(sesionInicial) && (
           <label className="selector-edificio">Edificio
@@ -280,7 +289,7 @@ function Panel({ sess: sesionInicial, onSalir, tema, alternarTema }) {
           {[...(ES_SUPERADMIN(sesionInicial) ? [["edificios", "Edificios"], ["comercial", "Administración SaaS"], ...VISTAS] : VISTAS),
             ...(!sess.demo ? [["operaciones", "Gestión comunitaria"]] : [])].filter(([k]) => !SOLO_ADMIN.includes(k) || PUEDE_ADMIN(sess)).map(([k, t]) => (
             <button key={k} type="button" className={vista === k ? "tab on" : "tab"} aria-current={vista === k ? "page" : undefined} onClick={() => setVista(k)}>
-              {t}{k === "cobranza" && cob.morosos.length > 0 ? <sup>{cob.morosos.length}</sup> : null}
+              {t}{k === "porton" && <span className="pill-prox" aria-hidden="true">Próx.</span>}{k === "cobranza" && cob.morosos.length > 0 ? <sup>{cob.morosos.length}</sup> : null}
             </button>))}
         </nav>
         <main className={`vista ${u && vista === "fachada" ? "con-drawer" : ""}`}>

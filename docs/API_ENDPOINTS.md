@@ -97,6 +97,9 @@ Generado e inspeccionado directamente desde las rutas registradas en FastAPI (`b
 | GET | `/edificios/{edificio_id}/notificaciones` | [notificaciones](../backend/app/routers/operaciones.py) |
 | POST | `/edificios/{edificio_id}/notificaciones/{notificacion_id}/leer` | [leer](../backend/app/routers/operaciones.py) |
 | GET | `/edificios/{edificio_id}/notificaciones/entregas` | [entregas](../backend/app/routers/operaciones.py) |
+| GET | `/edificios/{edificio_id}/notificaciones/entregas/resumen` | [resumen_entregas_endpoint](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/notificaciones/entregas/reintentar` | [reintentar_entregas](../backend/app/routers/operaciones.py) |
+| POST | `/edificios/{edificio_id}/comunicaciones/prueba-correo` | [prueba_correo](../backend/app/routers/operaciones.py) |
 | GET | `/edificios/{edificio_id}/proveedores` | [proveedores](../backend/app/routers/operaciones.py) |
 | POST | `/edificios/{edificio_id}/proveedores` | [crear_proveedor](../backend/app/routers/operaciones.py) |
 | PUT | `/edificios/{edificio_id}/proveedores/{proveedor_id}` | [editar_proveedor](../backend/app/routers/operaciones.py) |
